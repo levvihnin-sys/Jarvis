@@ -81,6 +81,12 @@ npm run dev:mobile          # Expo; в вебе: нажмите w, сервер 
 5. Для production-сборок нужны HTTPS/WSS (iOS ATS блокирует `http://`) и ключ Google Maps для Android:
    плагин `react-native-maps` в `app.json`.
 
+### Размещение сервера и тестирование
+
+В корне лежит `render.yaml` — Blueprint для [Render](https://render.com): **New → Blueprint →** этот репозиторий,
+бесплатный план, HTTPS и WebSocket из коробки. Пошаговый сценарий проверки на двух телефонах —
+[docs/TESTING.md](docs/TESTING.md).
+
 ### Сборка APK для Android
 
 ```bash
@@ -106,7 +112,8 @@ npm run android:apk -w @ryadom/mobile        # → mobile/android/app/build/outp
 |---|---|---|
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | адрес сервера |
 | `DB_PATH` | `server/data/ryadom.db` | SQLite с данными заведений |
-| `TRUST_PROXY` | `false` | `true` или список адресов прокси — брать IP клиента из `X-Forwarded-For`. **Обязательно за nginx / балансировщиком**, иначе все клиенты окажутся в одной зоне |
+| `TRUST_PROXY` | `false` | `true`, число ближайших прокси (`1`) или список их адресов — брать IP клиента из `X-Forwarded-For`. **Обязательно за nginx / балансировщиком**, иначе все клиенты окажутся в одной зоне. Предпочтительно число: при `true` клиент может подставить чужой адрес |
+| `CLIENT_IP_HEADER` | — | заголовок, который выставляет сам CDN и не может подделать клиент, например `cf-connecting-ip` за Cloudflare. Важнее `X-Forwarded-For` |
 | `MAP_RECIPROCAL` | `true` | смотреть людей на карте может только тот, кто сам на карте |
 | `MIN_GROUP` | `3` | k-анонимность статистики для заведений |
 | `REPORT_THRESHOLD`, `BAN_HOURS` | `3`, `24` | столько разных жалоб за сутки дают временную блокировку на столько часов |

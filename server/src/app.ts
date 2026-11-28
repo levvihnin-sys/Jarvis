@@ -3,6 +3,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { ApiError } from '@ryadom/shared';
+import { makeClientIp } from './client-ip';
 import type { Config } from './config';
 import { HttpError } from './errors';
 import { Hub } from './presence/hub';
@@ -18,9 +19,11 @@ export interface App {
 
 export async function buildApp(config: Config): Promise<App> {
   const store = new Store(config.dbPath);
+  const hops = config.trustProxy;
   const app = Fastify({
     logger: config.logger ? { level: 'info' } : false,
-    trustProxy: config.trustProxy,
+    // число N = доверять N ближайшим прокси (так же Fastify трактует число, но его типы этого не знают)
+    trustProxy: typeof hops === 'number' ? (_addr: string, i: number) => i < hops : hops,
     bodyLimit: 64 * 1024,
   });
 
@@ -52,8 +55,9 @@ export async function buildApp(config: Config): Promise<App> {
     return reply.code(status).send(body);
   });
 
-  registerRoutes(app, store, hub);
-  registerPresence(app, hub);
+  const clientIp = makeClientIp(config);
+  registerRoutes(app, store, hub, clientIp);
+  registerPresence(app, hub, clientIp);
 
   if (config.staticDir) {
     await app.register(fastifyStatic, { root: config.staticDir, prefix: '/cabinet/' });

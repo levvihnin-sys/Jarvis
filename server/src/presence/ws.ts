@@ -11,6 +11,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '@ryadom/shared';
+import type { ClientIp } from '../client-ip';
 import type { Client, Conn, Hub } from './hub';
 
 const HELLO_TIMEOUT_MS = 10_000;
@@ -47,7 +48,7 @@ const COST: Partial<Record<ClientMessage['t'], number>> = {
 
 type LiveSocket = WebSocket & { isAlive?: boolean };
 
-export function registerPresence(app: FastifyInstance, hub: Hub): void {
+export function registerPresence(app: FastifyInstance, hub: Hub, clientIp: ClientIp): void {
   const heartbeat = setInterval(() => {
     for (const ws of app.websocketServer.clients as Set<LiveSocket>) {
       if (ws.isAlive === false) {
@@ -65,7 +66,8 @@ export function registerPresence(app: FastifyInstance, hub: Hub): void {
     socket.isAlive = true;
     socket.on('pong', () => (socket.isAlive = true));
 
-    const networkKey = networkKeyFromIp(req.ip) ?? `raw:${req.ip}`;
+    const ip = clientIp(req);
+    const networkKey = networkKeyFromIp(ip) ?? `raw:${ip}`;
     const challenge = randomToken(24);
     const bucket = new TokenBucket(30, 3);
     let violations = 0;

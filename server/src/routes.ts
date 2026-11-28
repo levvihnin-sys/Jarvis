@@ -16,12 +16,13 @@ import {
 } from '@ryadom/shared';
 import { AttemptLimiter, SESSION_TTL_MS, bearer, hashPassword, hashToken, newToken, requireAccount, verifyPassword } from './auth';
 import { HttpError, notFound, parseBody } from './errors';
+import type { ClientIp } from './client-ip';
 import type { Hub } from './presence/hub';
 import type { Store } from './store';
 
 type IdParams = { id: string };
 
-export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub): void {
+export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub, clientIp: ClientIp): void {
   const loginByIp = new AttemptLimiter(30, 15 * 60 * 1000);
   const loginByEmail = new AttemptLimiter(10, 15 * 60 * 1000);
 
@@ -34,7 +35,7 @@ export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub): vo
   // ── Авторизация ──────────────────────────────────────────────────────────
 
   app.post('/api/auth/register', async (req, reply) => {
-    loginByIp.check(`reg:${req.ip}`);
+    loginByIp.check(`reg:${clientIp(req)}`);
     const { email, password } = parseBody(credentialsSchema, req.body);
     const account = store.createAccount(email.toLowerCase(), await hashPassword(password));
     if (account === 'exists') throw new HttpError(409, 'conflict', 'Этот e-mail уже зарегистрирован');
@@ -44,7 +45,7 @@ export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub): vo
 
   app.post('/api/auth/login', async (req) => {
     const { email, password } = parseBody(credentialsSchema, req.body);
-    loginByIp.check(`ip:${req.ip}`);
+    loginByIp.check(`ip:${clientIp(req)}`);
     loginByEmail.check(`email:${email.toLowerCase()}`);
     const acc = store.findAccountByEmail(email.toLowerCase());
     if (!acc || !(await verifyPassword(password, acc.passwordHash))) {
@@ -102,7 +103,7 @@ export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub): vo
   app.post<{ Params: IdParams }>('/api/cabinet/venues/:id/networks', async (req, reply) => {
     const venue = ownVenue(req);
     const input = parseBody(networkInputSchema, req.body);
-    const key = input.address ? networkKeyFromUserInput(input.address) : networkKeyFromIp(req.ip);
+    const key = input.address ? networkKeyFromUserInput(input.address) : networkKeyFromIp(clientIp(req));
     if (!key) {
       throw new HttpError(400, 'validation', 'Не удалось распознать адрес сети', [
         { path: 'address', message: 'Укажите IPv4-адрес, IPv6-префикс /64 или частную подсеть /24' },
@@ -156,7 +157,7 @@ export function registerRoutes(app: FastifyInstance, store: Store, hub: Hub): vo
   // ── Публичные ────────────────────────────────────────────────────────────
 
   app.get('/api/whoami', async (req): Promise<WhoAmIResponse> => {
-    const key = networkKeyFromIp(req.ip);
+    const key = networkKeyFromIp(clientIp(req));
     return { networkKey: key, addressLabel: key ? describeNetworkKey(key) : null };
   });
 

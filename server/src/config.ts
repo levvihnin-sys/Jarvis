@@ -7,8 +7,13 @@ export interface Config {
   host: string;
   /** Путь к SQLite (только данные заведений). ':memory:' — для тестов. */
   dbPath: string;
-  /** Доверять X-Forwarded-For: true/false или список адресов прокси через запятую */
-  trustProxy: boolean | string;
+  /** Доверять X-Forwarded-For: true/false, число ближайших прокси или список их адресов через запятую */
+  trustProxy: boolean | number | string;
+  /**
+   * Заголовок с адресом клиента, который выставляет сам CDN/балансировщик и не может подделать клиент
+   * (например cf-connecting-ip за Cloudflare). Если задан и пришёл — важнее X-Forwarded-For.
+   */
+  clientIpHeader: string | null;
   /** Секрет для идентификаторов зон (зона не раскрывает IP клиенту) */
   zoneSecret: string;
   /** Видеть людей на карте может только тот, кто сам на карте */
@@ -41,7 +46,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: int(env.PORT, 8080),
     host: env.HOST ?? '0.0.0.0',
     dbPath: env.DB_PATH ?? path.resolve(import.meta.dirname, '../data/ryadom.db'),
-    trustProxy: trust === undefined ? false : ['true', 'false'].includes(trust) ? trust === 'true' : trust,
+    trustProxy:
+      trust === undefined || trust === ''
+        ? false
+        : ['true', 'false'].includes(trust)
+          ? trust === 'true'
+          : /^\d+$/.test(trust)
+            ? Number(trust)
+            : trust,
+    clientIpHeader: env.CLIENT_IP_HEADER?.trim().toLowerCase() || null,
     zoneSecret: env.ZONE_SECRET ?? randomBytes(32).toString('hex'),
     mapReciprocal: bool(env.MAP_RECIPROCAL, true),
     minGroup: Math.max(1, int(env.MIN_GROUP, 3)),

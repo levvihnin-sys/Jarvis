@@ -1,0 +1,30 @@
+# Render Blueprint: сервер «Рядом» (WebSocket + API + кабинет заведения на /cabinet/).
+# Развернуть: https://dashboard.render.com → New → Blueprint → этот репозиторий.
+services:
+  - type: web
+    name: ryadom
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: ccr-3fc03e42-ekuw1y
+    buildCommand: >-
+      npx -y npm@11 ci --workspace=@ryadom/shared --workspace=@ryadom/server
+      --workspace=@ryadom/venue-dashboard --include-workspace-root --no-audit --no-fund
+      && npm run build -w @ryadom/venue-dashboard
+      && npm run build -w @ryadom/server
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Render стоит за Cloudflare: настоящий адрес клиента — в CF-Connecting-IP,
+      # а X-Forwarded-For клиент может подделать. Проверка: откройте /api/whoami с телефона.
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ZONE_SECRET
+        generateValue: true
+      # На бесплатном плане диск временный: заведения пропадают при перезапуске/деплое.
+      # Для постоянного хранения — платный план с диском и DB_PATH=/var/data/ryadom.db.
