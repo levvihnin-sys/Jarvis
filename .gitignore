@@ -12,3 +12,5 @@ server/data/
 *.db-shm
 test-results/
 playwright-report/
+*.apk
+*.aab
