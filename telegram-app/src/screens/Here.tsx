@@ -107,7 +107,9 @@ export function Here() {
         <section className="section">
           {all.length ? (
             <>
-              <SectionTitle right={<span className="muted small">{all.length}</span>}>Кто здесь</SectionTitle>
+              <SectionTitle right={<span className="muted small">{all.length}</span>}>
+                {zone?.kind === 'geo' ? 'Кто рядом' : 'Кто здесь'}
+              </SectionTitle>
               {filterOptions.length > 1 ? (
                 <div className="hscroll hscroll-chips" aria-label="Фильтр по целям">
                   {filterOptions.map((i) => (

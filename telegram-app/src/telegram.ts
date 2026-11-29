@@ -330,7 +330,7 @@ export function canScanQr(): boolean {
   const w = window.Telegram?.WebApp;
   if (!w?.showScanQrPopup || !atLeast('6.4')) return false;
   // в Telegram Desktop и веб-версиях камеры-сканера нет
-  return !/^(tdesktop|web|weba|webk|unknown)$/.test(w.platform);
+  return !/^(tdesktop|unigram|web|weba|webk|unknown)$/.test(w.platform);
 }
 
 /** Открывает сканер QR. false — сканера в клиенте нет. */

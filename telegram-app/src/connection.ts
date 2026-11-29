@@ -196,7 +196,8 @@ function requestLocation(): Promise<LocationResult> {
     .catch((): LocationResult => ({ ok: false, reason: 'unavailable', canOpenSettings: false }))
     .then((r) => {
       locJob = null;
-      if (r.ok) {
+      // настройку могли выключить, пока ждали ответа, — тогда точку не храним
+      if (r.ok && cfg?.geoEnabled()) {
         const c = coarsenMeters(r.lat, r.lon, GEO_POINT_GRID_M);
         lastLoc = { ...c, at: Date.now() };
       }
