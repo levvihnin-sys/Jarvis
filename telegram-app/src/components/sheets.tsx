@@ -58,7 +58,7 @@ export function PeerSheet({ id, snapshot }: { id: string; snapshot: TgPeer }) {
   const presence = !live
     ? null
     : peer.live
-      ? '● Сейчас в приложении'
+      ? 'Сейчас в приложении'
       : peer.until
         ? `Отмечен(а) до ${clock(peer.until)}`
         : 'Отмечен(а) здесь';
@@ -72,7 +72,11 @@ export function PeerSheet({ id, snapshot }: { id: string; snapshot: TgPeer }) {
           {p.age ? <span className="peer-hero-age">, {p.age}</span> : null}
         </div>
         <div className="peer-hero-meta">
-          {[gender, presence].filter(Boolean).join(' · ')}
+          {gender ? <span>{gender}</span> : null}
+          {gender && presence ? <span aria-hidden>·</span> : null}
+          {presence ? (
+            <span className={live && peer.live ? 'presence is-live' : 'presence'}>{presence}</span>
+          ) : null}
           {peer.via === 'qr' ? <span className="badge">по QR</span> : null}
         </div>
       </div>
@@ -113,9 +117,11 @@ export function PeerSheet({ id, snapshot }: { id: string; snapshot: TgPeer }) {
           <div className="match-card-title">💫 Взаимно!</div>
           {match.contact.username ? (
             <>
-              <p className="text muted">Вы оба хотите познакомиться. Продолжите в Telegram.</p>
+              <p className="text muted">
+                Вы оба хотите познакомиться. Продолжите в Telegram: @{match.contact.username}
+              </p>
               <Button block onClick={() => openTelegramLink(`https://t.me/${match.contact.username}`)}>
-                Написать {match.contact.name || match.nickname}
+                💬 Написать в Telegram
               </Button>
             </>
           ) : (
@@ -133,15 +139,15 @@ export function PeerSheet({ id, snapshot }: { id: string; snapshot: TgPeer }) {
 
       {live ? (
         <>
-          <div className="actions">
-            <Button kind="secondary" onClick={doWave} disabled={recentlyWaved}>
-              {recentlyWaved ? '👋 Помахали' : '👋 Помахать'}
-            </Button>
+          <div className="stack">
             {!match ? (
-              <Button kind={liked ? 'primary' : 'secondary'} className={liked ? '' : 'btn-like'} onClick={doLike} ariaPressed={liked}>
-                {liked ? '💜 Хочу познакомиться' : '🤍 Хочу познакомиться'}
+              <Button kind={liked ? 'secondary' : 'primary'} className={liked ? 'btn-liked' : ''} block onClick={doLike} ariaPressed={liked}>
+                {liked ? '💜 Хочу познакомиться ✓' : '🤍 Хочу познакомиться'}
               </Button>
             ) : null}
+            <Button kind="secondary" block onClick={doWave} disabled={recentlyWaved}>
+              {recentlyWaved ? '👋 Вы помахали' : '👋 Помахать'}
+            </Button>
           </div>
           {!match ? (
             <p className="hint-center">
@@ -171,7 +177,9 @@ export function ReportSheet({ id, nickname }: { id: string; nickname: string }) 
   const [sending, setSending] = useState(false);
   return (
     <Sheet onClose={pop} label="Жалоба" title="Пожаловаться">
-      <p className="text muted">Что случилось с {nickname}? Жалоба уйдёт модераторам, а человек будет заблокирован у вас.</p>
+      <p className="text muted">
+        Что не так с анкетой «{nickname}»? Жалоба уйдёт модераторам, а человек будет заблокирован у вас.
+      </p>
       <div className="radio-list" role="radiogroup">
         {REPORT_REASONS.map((r) => (
           <button

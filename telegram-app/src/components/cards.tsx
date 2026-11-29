@@ -76,7 +76,7 @@ export function ZoneHeader({ state, count, onVenue }: { state: ConnState; count:
       action = (
         <div className="zone-actions">
           <Button kind="on-accent" size="small" onClick={() => answerWifi(true)}>
-            Я подключился к Wi‑Fi
+            Я уже в Wi‑Fi
           </Button>
           <Button kind="on-accent" size="small" onClick={() => setTab('map')}>
             Открыть карту

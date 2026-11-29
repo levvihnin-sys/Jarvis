@@ -22,6 +22,25 @@
   <img src="docs/screenshots/cabinet-networks.png" width="620" alt="Кабинет заведения: привязка Wi‑Fi">
 </p>
 
+## Telegram-версия — @RyadomNow_bot
+
+Основной канал для пользователей: Mini App внутри Telegram, без установки. Открывается кнопкой бота или
+QR-кодом на столике заведения. Бэкенд — Cloudflare Workers + Durable Objects (без своего сервера).
+
+* человек «отмечается» на 30 минут – 4 часа и виден, даже закрыв приложение;
+* «👋 Помахать» — уведомление от бота; «Хочу познакомиться» — тайно, при взаимности бот присылает обоим контакты,
+  общение идёт в обычном Telegram;
+* собеседники видят псевдоним и анкету, анкета хранится на устройстве (`DeviceStorage`);
+* заведение входит в кабинет через Telegram и печатает QR для столиков.
+
+<p align="center">
+  <img src="docs/screenshots/tg-here.png" width="200" alt="Mini App: заведение, отметка, взаимная симпатия">
+  <img src="docs/screenshots/tg-match.png" width="200" alt="Mini App: анкета и «Взаимно!»">
+  <img src="docs/screenshots/tg-cabinet-qr.png" width="200" alt="Кабинет: QR для столиков">
+</p>
+
+Устройство, контракт и развёртывание на Cloudflare — [docs/TELEGRAM.md](docs/TELEGRAM.md).
+
 ## Как определяется «одна Wi‑Fi сеть»
 
 Телефоны в одной Wi‑Fi сети выходят в интернет через один роутер, поэтому сервер видит у них общий адрес.
@@ -45,6 +64,8 @@
 ```
 shared/           протокол (zod-схемы), E2E-шифрование (tweetnacl), нормализация сетей, огрубление координат
 server/           Node.js + Fastify: WebSocket-хаб присутствия, REST кабинета, SQLite только для заведений
+telegram-app/     Telegram Mini App (React + Vite)
+telegram-worker/  бэкенд Telegram-версии: Cloudflare Workers + Durable Objects (зоны, бот, кабинет)
 mobile/           Expo SDK 58 (React Native 0.88, expo-router): приложение для iOS / Android (+ веб для демо)
 venue-dashboard/  React + Vite: веб-кабинет заведения (сервер отдаёт его по /cabinet/)
 docs/             API.md — контракт REST/WebSocket, ARCHITECTURE.md — устройство и приватность

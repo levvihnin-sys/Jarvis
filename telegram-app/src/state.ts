@@ -1,6 +1,7 @@
 // Состояние приложения на устройстве (анкета, настройки, блокировки) и действия над ним.
 import {
   TG_PROTOCOL_VERSION,
+  pidSchema,
   tgProfileSchema,
   type PublicVenue,
   type TgClientMessage,
@@ -55,7 +56,10 @@ export function buildHello(): Extract<TgClientMessage, { t: 'hello' }> | null {
     profile,
     notify: s.settings.notify,
     minutes: s.settings.minutes,
-    blocked: s.blocked.map((b) => b.pid).slice(-300),
+    blocked: s.blocked
+      .map((b) => b.pid)
+      .filter((pid) => pidSchema.safeParse(pid).success)
+      .slice(-300),
   };
 }
 
@@ -165,8 +169,8 @@ export const popTo = (kind: Route['kind']) =>
 export const setTab = (tab: Tab) => nav.set({ tab, routes: [] });
 
 let toastSeq = 0;
-export function toast(text: string, tone: Toast['tone'] = 'info', ms = 3500): void {
+export function toast(text: string, tone: Toast['tone'] = 'info', ms = 3500, replace = false): void {
   const id = ++toastSeq;
-  nav.set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, tone }] }));
+  nav.set((s) => ({ toasts: [...(replace ? [] : s.toasts.slice(-2)), { id, text, tone }] }));
   setTimeout(() => nav.set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), ms);
 }

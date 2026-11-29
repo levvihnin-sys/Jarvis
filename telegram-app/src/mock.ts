@@ -222,16 +222,19 @@ class FakeSocket implements SocketLike {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private net: string;
   private qr: string | null;
+  /** сервер отказал — как настоящий Worker, ничего кроме error не шлём */
+  private rejecting = false;
 
   constructor(url: string) {
     const u = new URL(url);
     this.net = u.searchParams.get('net') ?? 'unknown';
     this.qr = u.searchParams.get('qr');
     console.info('[mock] WebSocket', u.pathname, { net: this.net, qr: this.qr });
+    const deny = Number(params.get('deny'));
+    this.rejecting = deny === 4401 || deny === 4403 || deny === 4409 || (!!this.qr && this.qr !== VENUE.id);
     this.later(350, () => {
       this.readyState = 1;
       this.onopen?.({});
-      const deny = Number(params.get('deny'));
       if (deny === 4401 || deny === 4403 || deny === 4409) {
         const text: Record<number, string> = {
           4401: 'initData просрочен',
@@ -278,6 +281,7 @@ class FakeSocket implements SocketLike {
   }
 
   send(data: string): void {
+    if (this.rejecting) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(data);

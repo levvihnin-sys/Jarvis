@@ -53,7 +53,8 @@ export function Qr({ venueId, venueName }: { venueId: string; venueName: string 
           <p className="qr-title">Кто здесь? 👋</p>
           <div className="qr-image" dangerouslySetInnerHTML={{ __html: svg }} />
           <p className="qr-caption">
-            Отсканируйте камерой — и увидите, кто ещё в «{venueName}» хочет пообщаться, поиграть или перекусить вместе
+            Отсканируйте камерой — и увидите, кто ещё в {/[«"]/.test(venueName) ? venueName : `«${venueName}»`} хочет
+            пообщаться, поиграть или перекусить вместе
           </p>
           <p className="qr-brand">Рядом · @{methods.botUsername}</p>
         </div>

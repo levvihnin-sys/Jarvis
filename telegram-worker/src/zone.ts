@@ -57,6 +57,8 @@ interface Meta {
 }
 
 const WAVE_COOLDOWN_MS = 10 * 60 * 1000;
+/** «Кофейня «Зерно»» → не оборачиваем название, если кавычки в нём уже есть */
+const quoted = (name: string) => (/[«"]/.test(name) ? name : `«${name}»`);
 const MAX_PEERS = 300;
 const OPEN = 1;
 
@@ -235,7 +237,8 @@ export class ZoneDO extends DurableObject<Env> {
         } else if (target.notify) {
           const meta = await this.meta();
           const verb = p.profile.gender === 'f' ? 'помахала' : p.profile.gender === 'm' ? 'помахал' : 'помахал(а)';
-          const where = meta.zone.venueId ? ` в «${escapeHtml((await this.venueName(meta)) ?? 'заведении')}»` : ' — вы в одной Wi‑Fi сети';
+          const name = meta.zone.venueId ? await this.venueName(meta) : null;
+          const where = name ? ` в ${escapeHtml(quoted(name))}` : ' — вы в одной Wi‑Fi сети';
           this.ctx.waitUntil(
             sendMessage(this.env, target.tg.id, `👋 <b>${escapeHtml(p.profile.nickname)}</b> ${verb} вам${where}.`, openAppButton(meta.origin, 'Посмотреть')),
           );

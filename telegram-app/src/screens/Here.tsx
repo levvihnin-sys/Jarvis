@@ -114,6 +114,14 @@ export function Here() {
         </section>
       ) : null}
 
+      {status === 'no_wifi' ? (
+        <Empty
+          emoji="📷"
+          title="Есть QR-код на столике?"
+          text="Наведите на него камеру телефона — «Рядом» откроется сразу в зоне заведения, без Wi‑Fi. А заведения и события вокруг — на карте."
+        />
+      ) : null}
+
       {cellular ? (
         <Empty
           emoji="📡"

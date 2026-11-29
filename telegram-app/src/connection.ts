@@ -407,7 +407,8 @@ function finishLeave(): void {
   leaving = false;
   clearTimers();
   dropSocket();
-  conn.set({ status: 'left', peers: {}, me: null, retryAt: null });
+  // me оставляем: «Взаимно» с контактами остаётся видно и после ухода
+  conn.set({ status: 'left', peers: {}, retryAt: null });
 }
 
 // ── Действия ───────────────────────────────────────────────────────────────
