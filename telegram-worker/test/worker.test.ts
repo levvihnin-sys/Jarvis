@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { signInitData, type AuthResponse, type TgMapResponse, type Venue, type VenueStats } from '@ryadom/shared';
-import { api, BOT_TOKEN, makeUser, profile, sleep, startStand, TgClient, WEBHOOK_SECRET, type Stand } from './harness';
+import { ADMIN_TG_ID, api, BOT_TOKEN, makeUser, profile, sleep, startStand, TgClient, WEBHOOK_SECRET, type Stand } from './harness';
 
 let stand: Stand;
 const open: TgClient[] = [];
@@ -39,7 +39,23 @@ const venueBody = {
   lat: 55.7577,
   lon: 37.6136,
   published: true,
+  inn: '7707083893',
+  phone: '+7 999 123-45-67',
 };
+
+let adminAuth: Record<string, string> | null = null;
+async function adminHeaders() {
+  if (adminAuth) return adminAuth;
+  const initData = await signInitData({ user: { id: ADMIN_TG_ID, first_name: 'Админ', username: 'ryadom_admin' } }, BOT_TOKEN);
+  const r = await api<AuthResponse>(stand, 'POST', '/api/auth/telegram', { initData });
+  expect(r.body.account.isAdmin).toBe(true);
+  return (adminAuth = { authorization: `Bearer ${r.body.token}` });
+}
+
+async function approve(venueId: string) {
+  const r = await api(stand, 'POST', `/api/admin/venues/${venueId}/status`, { status: 'verified', note: null }, await adminHeaders());
+  expect(r.status).toBe(200);
+}
 
 describe('connection', () => {
   it('rejects forged initData with close code 4401', async () => {
@@ -227,6 +243,7 @@ describe('venues', () => {
     const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', venueBody, auth);
     expect(v.status).toBe(201);
     const venueId = v.body.id;
+    await approve(venueId);
 
     const qrGuest = await client('QrGuest', { ip: '198.51.100.50', qr: venueId });
     const wq = await qrGuest.hello(profile('По QR'));
@@ -273,6 +290,7 @@ describe('venues', () => {
     const b = await owner('OwnerB');
     const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Только моё' }, a.auth);
     expect((await api(stand, 'GET', `/api/cabinet/venues/${v.body.id}`, undefined, b.auth)).status).toBe(404);
+    await approve(v.body.id);
     expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(200);
   });
 });
@@ -337,5 +355,113 @@ describe('bot', () => {
     const methods = stand.calls.slice(before).map((c) => c.method);
     expect(methods).toEqual(['setWebhook', 'setMyCommands', 'setChatMenuButton']);
     expect(stand.calls[before]!.body).toMatchObject({ url: `${stand.url}/api/tg/webhook`, secret_token: WEBHOOK_SECRET });
+  });
+});
+
+describe('moderation', () => {
+  it('a new venue is hidden until an admin approves it; admins get a card with buttons', async () => {
+    const { auth, user } = await owner('Newcomer');
+    const noInn = await api<{ issues: { path: string }[] }>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, inn: null, phone: null }, auth);
+    expect(noInn.status).toBe(400);
+    expect(noInn.body.issues.map((i) => i.path).sort()).toEqual(['inn', 'phone']);
+    const badInn = await api(stand, 'POST', '/api/cabinet/venues', { ...venueBody, inn: '1234567890' }, auth);
+    expect(badInn.status).toBe(400);
+
+    const before = stand.calls.length;
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Бар «Новый»' }, auth);
+    expect(v.status).toBe(201);
+    expect(v.body.moderation?.status).toBe('pending');
+    await sleep(300);
+    const card = stand.calls.slice(before).find((c) => c.method === 'sendMessage' && c.body.chat_id === ADMIN_TG_ID);
+    expect(String(card?.body.text)).toContain('Бар «Новый»');
+    expect(String(card?.body.text)).toContain('7707083893');
+    expect(JSON.stringify(card?.body.reply_markup)).toContain(`v:ok:${v.body.id}`);
+
+    // скрыто: QR не пускает, в публичном API нет
+    const qr = new TgClient(stand, makeUser('Early'), { ip: '198.51.100.70', qr: v.body.id });
+    open.push(qr);
+    const err = qr.next('error');
+    await qr.open();
+    expect((await err).code).toBe('unknown_venue');
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(404);
+
+    // не-админ не может модерировать
+    expect((await api(stand, 'POST', `/api/admin/venues/${v.body.id}/status`, { status: 'verified', note: null }, auth)).status).toBe(403);
+    expect((await api(stand, 'GET', '/api/admin/venues', undefined, auth)).status).toBe(403);
+
+    // админ подтверждает кнопкой в боте → владельцу приходит уведомление
+    const cb = {
+      callback_query: { id: 'cb1', from: { id: ADMIN_TG_ID, username: 'ryadom_admin' }, data: `v:ok:${v.body.id}`, message: { chat: { id: ADMIN_TG_ID }, message_id: 7 } },
+    };
+    const mark = stand.calls.length;
+    expect((await api(stand, 'POST', '/api/tg/webhook', cb, { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET })).status).toBe(200);
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(200);
+    const after = stand.calls.slice(mark);
+    expect(after.some((c) => c.method === 'sendMessage' && c.body.chat_id === user.id && String(c.body.text).includes('подтверждено'))).toBe(true);
+    expect(after.some((c) => c.method === 'editMessageText' && String(c.body.text).includes('Подтверждено'))).toBe(true);
+
+    // чужой не может нажать кнопку модератора
+    const fake = { callback_query: { ...cb.callback_query, id: 'cb2', from: { id: user.id }, data: `v:nr:${v.body.id}:fake` } };
+    await api(stand, 'POST', '/api/tg/webhook', fake, { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET });
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(200);
+  });
+
+  it('renaming a verified venue sends it back to review; rejection reaches the owner', async () => {
+    const { auth, user } = await owner('Renamer');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Кафе «Старое»' }, auth);
+    await approve(v.body.id);
+    const desc = await api<Venue>(stand, 'PUT', `/api/cabinet/venues/${v.body.id}`, { ...venueBody, name: 'Кафе «Старое»', description: 'Новое описание' }, auth);
+    expect(desc.body.moderation?.status).toBe('verified');
+    const renamed = await api<Venue>(stand, 'PUT', `/api/cabinet/venues/${v.body.id}`, { ...venueBody, name: 'Starbucks' }, auth);
+    expect(renamed.body.moderation?.status).toBe('pending');
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(404);
+
+    const mark = stand.calls.length;
+    const r = await api(stand, 'POST', `/api/admin/venues/${v.body.id}/status`, { status: 'rejected', note: 'Похоже на фейк или мошенничество' }, await adminHeaders());
+    expect(r.status).toBe(200);
+    await sleep(200);
+    expect(stand.calls.slice(mark).some((c) => c.body.chat_id === user.id && String(c.body.text).includes('не прошло проверку'))).toBe(true);
+    const mine = await api<{ venues: Venue[] }>(stand, 'GET', '/api/cabinet/venues', undefined, auth);
+    expect(mine.body.venues.find((x) => x.id === v.body.id)?.moderation).toMatchObject({ status: 'rejected', note: 'Похоже на фейк или мошенничество' });
+  });
+
+  it('owners can bind only the network they are on; admins may enter an address', async () => {
+    const { auth } = await owner('Binder');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Зал «Пульс»' }, auth);
+    const manual = await api<{ error: string }>(stand, 'POST', `/api/cabinet/venues/${v.body.id}/networks`, { ssid: null, address: '203.0.113.99' }, auth);
+    expect(manual.status).toBe(403);
+    expect(manual.body.error).toBe('current_network_only');
+    const current = await api(stand, 'POST', `/api/cabinet/venues/${v.body.id}/networks`, { ssid: null, address: null }, { ...auth, 'x-test-ip': '203.0.113.98' });
+    expect(current.status).toBe(201);
+    const list = await api<{ venues: { id: string; networks: { addressLabel: string }[] }[] }>(stand, 'GET', '/api/admin/venues?status=pending', undefined, await adminHeaders());
+    expect(list.body.venues.find((x) => x.id === v.body.id)?.networks[0]?.addressLabel).toBe('203.0.113.98');
+  });
+
+  it('guest reports hide a venue until it is re-checked', async () => {
+    const { auth } = await owner('Reported');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Фейк «Вечеринка»' }, auth);
+    await approve(v.body.id);
+    const report = async (name: string) => {
+      const initData = await signInitData({ user: makeUser(name) }, BOT_TOKEN);
+      return api(stand, 'POST', '/api/tg/venue-report', { venueId: v.body.id, reason: 'scam' }, { 'x-init-data': initData });
+    };
+    expect((await report('G1')).status).toBe(204);
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(200);
+    const mark = stand.calls.length;
+    expect((await report('G2')).status).toBe(204);
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(404);
+    await sleep(300);
+    expect(stand.calls.slice(mark).some((c) => c.body.chat_id === ADMIN_TG_ID && String(c.body.text).includes('жалобам'))).toBe(true);
+  });
+
+  it('/whoami tells the Telegram ID, /admin is only for admins', async () => {
+    const send = (id: number, text: string) =>
+      api(stand, 'POST', '/api/tg/webhook', { message: { chat: { id, type: 'private' }, from: { id }, text } }, { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET });
+    await send(777, '/whoami');
+    expect(String(callsTo(777).at(-1)?.body.text)).toContain('777');
+    await send(777, '/admin');
+    expect(String(callsTo(777).at(-1)?.body.text)).toContain('только администраторам');
+    await send(ADMIN_TG_ID, '/admin');
+    expect(JSON.stringify(callsTo(ADMIN_TG_ID).at(-1)?.body.reply_markup)).toContain('/cabinet/#/admin');
   });
 });

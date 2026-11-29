@@ -179,3 +179,19 @@ describe('telegram initData', () => {
     expect((await validateInitData(params.toString(), token, 3600))?.queryId).toBe('AAE');
   });
 });
+
+describe('venue moderation inputs', () => {
+  it('validates INN checksums', async () => {
+    const { isValidInn, venueInputSchema } = await import('../src');
+    expect(isValidInn('7707083893')).toBe(true); // Сбербанк
+    expect(isValidInn('7736207543')).toBe(true); // Яндекс
+    expect(isValidInn('500100732259')).toBe(true); // пример ИНН ИП
+    expect(isValidInn('7707083894')).toBe(false);
+    expect(isValidInn('1234567890')).toBe(false);
+    expect(isValidInn('500100732258')).toBe(false);
+    const base = { name: 'Кафе', category: 'cafe', description: '', address: '', lat: null, lon: null, published: true };
+    expect(venueInputSchema.safeParse({ ...base, inn: '7707083893', phone: '+7 999 123-45-67' }).success).toBe(true);
+    expect(venueInputSchema.safeParse({ ...base, inn: '1234567890' }).success).toBe(false);
+    expect(venueInputSchema.safeParse(base).success).toBe(true); // Node-сервер: без реквизитов
+  });
+});

@@ -2,6 +2,9 @@
 import {
   eventInputSchema,
   hashSsid,
+  moderationInputSchema,
+  venueReportSchema,
+  venueStatusSchema,
   isBBoxValid,
   networkInputSchema,
   networkKeyFromIp,
@@ -22,6 +25,7 @@ import { handleWebhook, setupBot } from './bot';
 import { mapStore, registry, zoneStub, type Env } from './env';
 import { HttpError, errorResponse, json, noContent, notFound, parse, readJson, unauthorized } from './http';
 import { assignZone, clientIp, displayName, pidFor, verifyInitData } from './identity';
+import { applyStatus, geoOf, isAdmin, notifyAdmins } from './moderation';
 import type { SessionInfo } from './zone';
 
 export { MapDO } from './map';
@@ -102,7 +106,8 @@ async function route(req: Request, url: URL, env: Env, ctx: ExecutionContext): P
     const { initData } = parse(z.object({ initData: z.string().max(4096) }), await readJson(req));
     const init = await verifyInitData(env, initData);
     if (!init) throw unauthorized('Откройте кабинет заново через бота');
-    const body: AuthResponse = await registry(env).loginTelegram(init.user);
+    const login = await registry(env).loginTelegram(init.user);
+    const body: AuthResponse = { ...login, account: { ...login.account, isAdmin: isAdmin(env, init.user.id) } };
     return json(body);
   }
   if ((path === '/api/auth/login' || path === '/api/auth/register') && method === 'POST') {
@@ -113,10 +118,30 @@ async function route(req: Request, url: URL, env: Env, ctx: ExecutionContext): P
     if (token) await registry(env).logout(token);
     return noContent();
   }
-  if (path === '/api/auth/me') return json({ account: await requireAccount(env, req) });
+  if (path === '/api/auth/me') {
+    const { tgId, ...account } = await requireAccount(env, req);
+    return json({ account: { ...account, isAdmin: isAdmin(env, tgId) } });
+  }
+
+  // ── Жалоба гостя на заведение ──────────────────────────────────────────
+  if (path === '/api/tg/venue-report' && method === 'POST') {
+    const init = await verifyInitData(env, req.headers.get('x-init-data'));
+    if (!init) throw unauthorized('Откройте приложение заново');
+    const { venueId, reason } = parse(venueReportSchema, await readJson(req));
+    const res = await registry(env).reportVenue(venueId, init.user.id, reason, Number(env.VENUE_REPORT_THRESHOLD || 3));
+    if (!res) throw notFound();
+    if (res.hidden) {
+      ctx.waitUntil(zoneStub(env, `venue:${venueId}`).refreshVenue());
+      ctx.waitUntil(notifyAdmins(env, origin, venueId, 'reports'));
+    }
+    return noContent();
+  }
+
+  // ── Модерация ──────────────────────────────────────────────────────────
+  if (path.startsWith('/api/admin/')) return admin(req, url, env, origin);
 
   // ── Кабинет ────────────────────────────────────────────────────────────
-  if (path.startsWith('/api/cabinet/')) return cabinet(req, url, env, ctx);
+  if (path.startsWith('/api/cabinet/')) return cabinet(req, url, env, ctx, origin);
 
   throw notFound();
 }
@@ -146,7 +171,7 @@ async function connectZone(req: Request, url: URL, env: Env, origin: string): Pr
   const qr = qrParam && VENUE_ID_RE.test(qrParam) ? qrParam : venueIdFromStartParam(init.startParam);
   const pid = await pidFor(env, init.user.id);
   const assignment = await assignZone(env, req, pid, net, qr);
-  if (assignment === 'unknown_venue') return reject('unknown_venue', 4404, 'Заведение из QR-кода не найдено');
+  if (assignment === 'unknown_venue') return reject('unknown_venue', 4404, 'Заведение из QR-кода не найдено или ещё не прошло проверку');
 
   // если человек был отмечен в другой зоне — снимаем ту отметку
   const previous = await reg.presenceZone(init.user.id);
@@ -187,7 +212,47 @@ function parseBBox(url: URL): BBox {
   return parts as BBox;
 }
 
-async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+/** В Telegram-версии ИНН и телефон обязательны: без них модератору нечего проверять */
+function requireRequisites(input: { inn?: string | null; phone?: string | null }): void {
+  const issues = [
+    ...(input.inn ? [] : [{ path: 'inn', message: 'Укажите ИНН — по нему модератор проверит заведение' }]),
+    ...(input.phone ? [] : [{ path: 'phone', message: 'Укажите телефон заведения' }]),
+  ];
+  if (issues.length) throw new HttpError(400, 'validation', 'Заполните реквизиты для проверки', issues);
+}
+
+async function requireAdmin(env: Env, req: Request) {
+  const account = await requireAccount(env, req);
+  if (!isAdmin(env, account.tgId)) throw new HttpError(403, 'forbidden', 'Только для администраторов');
+  return account;
+}
+
+async function admin(req: Request, url: URL, env: Env, origin: string): Promise<Response> {
+  const account = await requireAdmin(env, req);
+  const reg = registry(env);
+  const m = /^\/api\/admin\/venues(?:\/([^/]+))?(?:\/(status))?$/.exec(url.pathname);
+  if (!m) throw notFound();
+  const [, venueId, action] = m;
+  if (!venueId && req.method === 'GET') {
+    const st = url.searchParams.get('status');
+    const status = st ? venueStatusSchema.parse(st) : null;
+    return json({ venues: await reg.adminVenues(status) });
+  }
+  if (venueId && !action && req.method === 'GET') {
+    const v = await reg.adminVenue(venueId);
+    if (!v) throw notFound();
+    return json(v);
+  }
+  if (venueId && action === 'status' && req.method === 'POST') {
+    const input = parse(moderationInputSchema, await readJson(req));
+    const venue = await applyStatus(env, origin, venueId, input.status, input.note, account.tgId);
+    if (!venue) throw notFound();
+    return json(await reg.adminVenue(venueId));
+  }
+  throw notFound();
+}
+
+async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext, origin: string): Promise<Response> {
   const account = await requireAccount(env, req);
   const reg = registry(env);
   const method = req.method;
@@ -197,7 +262,13 @@ async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext):
   if (parts[0] !== 'venues') throw notFound();
   if (parts.length === 1) {
     if (method === 'GET') return json({ venues: await reg.listVenues(account.id) });
-    if (method === 'POST') return json(await reg.createVenue(account.id, parse(venueInputSchema, await readJson(req))), 201);
+    if (method === 'POST') {
+      const input = parse(venueInputSchema, await readJson(req));
+      requireRequisites(input);
+      const venue = await reg.createVenue(account.id, input, geoOf(req));
+      ctx.waitUntil(notifyAdmins(env, origin, venue.id, 'new'));
+      return json(venue, 201);
+    }
     throw notFound();
   }
   const venue = await reg.ownedVenue(account.id, parts[1]!);
@@ -207,9 +278,11 @@ async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext):
     if (method === 'GET') return json(venue);
     if (method === 'PUT') {
       const input = parse(venueInputSchema, await readJson(req));
-      await reg.updateVenue(venue.id, input);
+      requireRequisites(input);
+      const { venue: updated, resubmitted } = await reg.updateVenue(venue.id, input, geoOf(req));
       refresh(venue.id);
-      return json({ ...venue, ...input });
+      if (resubmitted) ctx.waitUntil(notifyAdmins(env, origin, venue.id, 'resubmit'));
+      return json(updated);
     }
     if (method === 'DELETE') {
       await reg.deleteVenue(venue.id);
@@ -224,13 +297,17 @@ async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext):
     if (!itemId && method === 'GET') return json({ networks: await reg.listNetworks(venue.id) });
     if (!itemId && method === 'POST') {
       const input = parse(networkInputSchema, await readJson(req));
+      // Иначе мошенник мог бы вписать адрес чужого кафе и подменить его название у гостей
+      if (input.address && !isAdmin(env, account.tgId)) {
+        throw new HttpError(403, 'current_network_only', 'Привязать можно только Wi‑Fi, к которому вы подключены сейчас. Откройте кабинет, находясь в сети заведения.');
+      }
       const key = input.address ? networkKeyFromUserInput(input.address) : networkKeyFromIp(clientIp(env, req));
       if (!key) {
         throw new HttpError(400, 'validation', 'Не удалось распознать адрес сети', [
           { path: 'address', message: 'Укажите IPv4-адрес, IPv6-префикс /64 или частную подсеть /24' },
         ]);
       }
-      const net = await reg.createNetwork(venue.id, input.ssid, input.ssid ? hashSsid(input.ssid) : null, key);
+      const net = await reg.createNetwork(venue.id, input.ssid, input.ssid ? hashSsid(input.ssid) : null, key, geoOf(req));
       if (net === 'conflict') throw new HttpError(409, 'conflict', 'Эта сеть (адрес + SSID) уже привязана к заведению');
       return json(net, 201);
     }

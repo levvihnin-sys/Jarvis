@@ -2,6 +2,7 @@
 import type { Env } from './env';
 import { registry, zoneStub } from './env';
 import { json } from './http';
+import { handleModerationCallback, isAdmin, type CallbackQuery } from './moderation';
 
 type InlineButton = { text: string; url?: string; web_app?: { url: string } };
 
@@ -60,6 +61,7 @@ const PRIVACY = `<b>Что мы храним</b>
 
 interface Update {
   message?: { chat: { id: number; type: string }; from?: { id: number }; text?: string };
+  callback_query?: CallbackQuery;
 }
 
 export async function handleWebhook(env: Env, req: Request, origin: string): Promise<Response> {
@@ -67,6 +69,10 @@ export async function handleWebhook(env: Env, req: Request, origin: string): Pro
     return json({ error: 'forbidden', message: 'Неверный секрет webhook' }, 403);
   }
   const update = (await req.json().catch(() => null)) as Update | null;
+  if (update?.callback_query) {
+    await handleModerationCallback(env, origin, update.callback_query);
+    return json({ ok: true });
+  }
   const msg = update?.message;
   if (!msg || msg.chat.type !== 'private' || !msg.from) return json({ ok: true });
   const text = (msg.text ?? '').trim();
@@ -89,6 +95,14 @@ export async function handleWebhook(env: Env, req: Request, origin: string): Pro
     await sendMessage(env, chat, zoneKey ? '✅ Отметка снята — вас больше не видно.' : 'Сейчас у вас нет активной отметки.');
   } else if (command === '/privacy') {
     await sendMessage(env, chat, PRIVACY);
+  } else if (command === '/whoami') {
+    await sendMessage(env, chat, `Ваш Telegram ID: <code>${msg.from.id}</code>`);
+  } else if (command === '/admin') {
+    if (isAdmin(env, msg.from.id)) {
+      await sendMessage(env, chat, '🛡 <b>Модерация заведений</b>', openAppButton(`${origin}/cabinet/#/admin`, 'Открыть админку'));
+    } else {
+      await sendMessage(env, chat, 'Команда доступна только администраторам.');
+    }
   } else {
     await sendMessage(env, chat, HELP, openAppButton(origin));
   }
@@ -101,7 +115,7 @@ export async function setupBot(env: Env, origin: string): Promise<Response> {
     setWebhook: await botCall(env, 'setWebhook', {
       url: `${origin}/api/tg/webhook`,
       secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: ['message'],
+      allowed_updates: ['message', 'callback_query'],
       drop_pending_updates: true,
     }),
     setMyCommands: await botCall(env, 'setMyCommands', {

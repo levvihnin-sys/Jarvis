@@ -5,6 +5,7 @@ import {
   describeNetworkKey,
   toBase64Url,
   type Account,
+  type AdminVenue,
   type BBox,
   type EventInput,
   type InterestId,
@@ -15,6 +16,7 @@ import {
   type VenueEvent,
   type VenueInput,
   type VenueNetwork,
+  type VenueStatus,
 } from '@ryadom/shared';
 import type { Env } from './env';
 
@@ -52,6 +54,28 @@ CREATE TABLE IF NOT EXISTS bans (tg_id INTEGER PRIMARY KEY, until INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS presence (tg_id INTEGER PRIMARY KEY, zone_key TEXT NOT NULL, until INTEGER);
 `;
 
+/** Миграции поверх базовой схемы: номер версии хранится в schema_meta */
+const MIGRATIONS: string[] = [
+  // v2 — модерация заведений
+  `ALTER TABLE venues ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';
+   ALTER TABLE venues ADD COLUMN inn TEXT;
+   ALTER TABLE venues ADD COLUMN phone TEXT;
+   ALTER TABLE venues ADD COLUMN review_note TEXT;
+   ALTER TABLE venues ADD COLUMN submitted_at INTEGER;
+   ALTER TABLE venues ADD COLUMN reviewed_at INTEGER;
+   ALTER TABLE venues ADD COLUMN reviewed_by INTEGER;
+   ALTER TABLE venues ADD COLUMN submitted_geo TEXT;
+   ALTER TABLE venue_networks ADD COLUMN geo TEXT;
+   CREATE TABLE IF NOT EXISTS venue_reports (
+     venue_id TEXT NOT NULL REFERENCES venues(id) ON DELETE CASCADE, reporter_tg INTEGER NOT NULL,
+     reason TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (venue_id, reporter_tg)
+   );
+   CREATE INDEX IF NOT EXISTS venues_status ON venues(status);`,
+];
+
+/** Изменение этих полей у подтверждённого заведения отправляет его на повторную проверку */
+const CRITICAL_FIELDS = ['name', 'category', 'address', 'lat', 'lon', 'inn'] as const;
+
 export const EVENTS_HORIZON_MS = 7 * 24 * 3600 * 1000;
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 const REPORT_WINDOW_MS = 24 * 3600 * 1000;
@@ -63,7 +87,7 @@ export async function sha256(s: string): Promise<string> {
   return toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))));
 }
 
-const toVenue = (r: Row): Venue => ({
+const toVenue = (r: Row): Venue & { moderation: NonNullable<Venue['moderation']> } => ({
   id: r.id as string,
   name: r.name as string,
   category: r.category as VenueCategory,
@@ -72,7 +96,15 @@ const toVenue = (r: Row): Venue => ({
   lat: r.lat as number | null,
   lon: r.lon as number | null,
   published: r.published === 1,
+  inn: (r.inn as string | null) ?? null,
+  phone: (r.phone as string | null) ?? null,
   createdAt: r.created_at as number,
+  moderation: {
+    status: (r.status as VenueStatus) ?? 'pending',
+    note: (r.review_note as string | null) ?? null,
+    submittedAt: (r.submitted_at as number | null) ?? null,
+    reviewedAt: (r.reviewed_at as number | null) ?? null,
+  },
 });
 
 const toEvent = (r: Row): VenueEvent => ({
@@ -102,6 +134,17 @@ export class RegistryDO extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.sql.exec('PRAGMA foreign_keys = ON;');
     this.sql.exec(SCHEMA);
+    this.sql.exec('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)');
+    const row = this.sql.exec("SELECT value FROM schema_meta WHERE key = 'version'").toArray()[0];
+    let version = (row?.value as number | undefined) ?? 1;
+    while (version - 1 < MIGRATIONS.length) {
+      const migration = MIGRATIONS[version - 1]!;
+      ctx.storage.transactionSync(() => {
+        this.sql.exec(migration);
+        this.sql.exec("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)", version + 1);
+      });
+      version++;
+    }
   }
 
   private all(query: string, ...args: SqlStorageValue[]): Row[] {
@@ -132,14 +175,16 @@ export class RegistryDO extends DurableObject<Env> {
     return { token, account: { id: row.id as string, email: user.username ? `@${user.username}` : name } };
   }
 
-  async sessionAccount(token: string): Promise<Account | null> {
+  async sessionAccount(token: string): Promise<(Account & { tgId: number }) | null> {
     const r = this.first(
-      `SELECT a.id, a.name, a.username FROM sessions s JOIN accounts a ON a.id = s.account_id
+      `SELECT a.id, a.name, a.username, a.tg_id FROM sessions s JOIN accounts a ON a.id = s.account_id
        WHERE s.token_hash = ? AND s.expires_at > ?`,
       await sha256(token),
       Date.now(),
     );
-    return r ? { id: r.id as string, email: r.username ? `@${r.username as string}` : (r.name as string) } : null;
+    return r
+      ? { id: r.id as string, email: r.username ? `@${r.username as string}` : (r.name as string), tgId: r.tg_id as number }
+      : null;
   }
 
   async logout(token: string): Promise<void> {
@@ -157,22 +202,100 @@ export class RegistryDO extends DurableObject<Env> {
     return r ? toVenue(r) : null;
   }
 
-  createVenue(accountId: string, v: VenueInput): Venue {
+  /** Новое заведение сразу уходит на проверку и не видно гостям, пока его не подтвердят */
+  createVenue(accountId: string, v: VenueInput, geo: string | null): Venue {
     const id = newId();
     const now = Date.now();
     this.run(
-      `INSERT INTO venues (id, account_id, name, category, description, address, lat, lon, published, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO venues (id, account_id, name, category, description, address, lat, lon, published, created_at,
+         status, inn, phone, submitted_at, submitted_geo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
       id, accountId, v.name, v.category, v.description, v.address, v.lat, v.lon, v.published ? 1 : 0, now,
+      v.inn ?? null, v.phone ?? null, now, geo,
     );
-    return { ...v, id, createdAt: now };
+    return toVenue(this.first('SELECT * FROM venues WHERE id = ?', id)!);
   }
 
-  updateVenue(venueId: string, v: VenueInput): void {
+  /** resubmitted — заведение снова ушло на проверку (изменены ключевые данные или исправлено после отказа) */
+  updateVenue(venueId: string, v: VenueInput, geo: string | null): { venue: Venue; resubmitted: boolean } {
+    const before = toVenue(this.first('SELECT * FROM venues WHERE id = ?', venueId)!);
+    const critical = CRITICAL_FIELDS.some((f) => (before[f] ?? null) !== (v[f] ?? null));
+    const status = before.moderation.status;
+    const resubmit = (status === 'verified' && critical) || status === 'rejected';
     this.run(
-      `UPDATE venues SET name = ?, category = ?, description = ?, address = ?, lat = ?, lon = ?, published = ? WHERE id = ?`,
-      v.name, v.category, v.description, v.address, v.lat, v.lon, v.published ? 1 : 0, venueId,
+      `UPDATE venues SET name = ?, category = ?, description = ?, address = ?, lat = ?, lon = ?, published = ?,
+         inn = ?, phone = ? WHERE id = ?`,
+      v.name, v.category, v.description, v.address, v.lat, v.lon, v.published ? 1 : 0, v.inn ?? null, v.phone ?? null, venueId,
     );
+    if (resubmit) {
+      this.run(
+        `UPDATE venues SET status = 'pending', review_note = NULL, submitted_at = ?, submitted_geo = ? WHERE id = ?`,
+        Date.now(), geo, venueId,
+      );
+    }
+    return { venue: toVenue(this.first('SELECT * FROM venues WHERE id = ?', venueId)!), resubmitted: resubmit };
+  }
+
+  // ── Модерация ──────────────────────────────────────────────────────────
+
+  setStatus(venueId: string, status: VenueStatus, note: string | null, adminTg: number | null): { venue: Venue; ownerTg: number } | null {
+    const changed = this.run(
+      'UPDATE venues SET status = ?, review_note = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?',
+      status, note, Date.now(), adminTg, venueId,
+    );
+    if (!changed) return null;
+    return { venue: toVenue(this.first('SELECT * FROM venues WHERE id = ?', venueId)!), ownerTg: this.ownerTg(venueId)! };
+  }
+
+  ownerTg(venueId: string): number | null {
+    const r = this.first('SELECT a.tg_id FROM venues v JOIN accounts a ON a.id = v.account_id WHERE v.id = ?', venueId);
+    return r ? (r.tg_id as number) : null;
+  }
+
+  private toAdmin(r: Row): AdminVenue {
+    const owner = this.first('SELECT tg_id, name, username FROM accounts WHERE id = ?', r.account_id as string);
+    const networks = this.all('SELECT * FROM venue_networks WHERE venue_id = ? ORDER BY created_at', r.id as string).map(
+      (n) => ({ ...toNetwork(n), geo: (n.geo as string | null) ?? null }),
+    );
+    const reports = (this.first('SELECT COUNT(*) AS c FROM venue_reports WHERE venue_id = ?', r.id as string)?.c as number) ?? 0;
+    return {
+      ...toVenue(r),
+      owner: { tgId: (owner?.tg_id as number) ?? 0, name: (owner?.name as string) ?? '', username: (owner?.username as string | null) ?? null },
+      networks,
+      submittedFrom: (r.submitted_geo as string | null) ?? null,
+      reports,
+    };
+  }
+
+  adminVenues(status: VenueStatus | null): AdminVenue[] {
+    const rows = status
+      ? this.all('SELECT * FROM venues WHERE status = ? ORDER BY submitted_at DESC LIMIT 200', status)
+      : this.all(
+          `SELECT * FROM venues ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'verified' THEN 2 ELSE 1 END,
+           submitted_at DESC LIMIT 200`,
+        );
+    return rows.map((r) => this.toAdmin(r));
+  }
+
+  adminVenue(venueId: string): AdminVenue | null {
+    const r = this.first('SELECT * FROM venues WHERE id = ?', venueId);
+    return r ? this.toAdmin(r) : null;
+  }
+
+  /** Жалоба гостя на заведение. При достижении порога подтверждённое заведение скрывается до повторной проверки. */
+  reportVenue(venueId: string, reporterTg: number, reason: string, threshold: number): { count: number; hidden: boolean } | null {
+    const v = this.first("SELECT status FROM venues WHERE id = ? AND status = 'verified'", venueId);
+    if (!v) return null;
+    this.run('INSERT OR REPLACE INTO venue_reports (venue_id, reporter_tg, reason, at) VALUES (?, ?, ?, ?)', venueId, reporterTg, reason, Date.now());
+    const count = (this.first('SELECT COUNT(*) AS c FROM venue_reports WHERE venue_id = ?', venueId)?.c as number) ?? 0;
+    if (count >= threshold) {
+      this.run(
+        "UPDATE venues SET status = 'pending', review_note = 'Скрыто автоматически: жалобы гостей', submitted_at = ? WHERE id = ?",
+        Date.now(), venueId,
+      );
+      return { count, hidden: true };
+    }
+    return { count, hidden: false };
   }
 
   deleteVenue(venueId: string): void {
@@ -183,13 +306,13 @@ export class RegistryDO extends DurableObject<Env> {
     return this.all('SELECT * FROM venue_networks WHERE venue_id = ? ORDER BY created_at', venueId).map(toNetwork);
   }
 
-  createNetwork(venueId: string, ssid: string | null, ssidHash: string | null, networkKey: string): VenueNetwork | 'conflict' {
+  createNetwork(venueId: string, ssid: string | null, ssidHash: string | null, networkKey: string, geo: string | null = null): VenueNetwork | 'conflict' {
     const id = newId();
     const now = Date.now();
     try {
       this.run(
-        'INSERT INTO venue_networks (id, venue_id, ssid, ssid_hash, network_key, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        id, venueId, ssid, ssidHash, networkKey, now,
+        'INSERT INTO venue_networks (id, venue_id, ssid, ssid_hash, network_key, created_at, geo) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, venueId, ssid, ssidHash, networkKey, now, geo,
       );
     } catch (e) {
       if (String(e).includes('UNIQUE')) return 'conflict';
@@ -243,33 +366,43 @@ export class RegistryDO extends DurableObject<Env> {
       events.set(r.venue_id as string, list);
     }
     return rows.map((r) => {
-      const { published: _p, createdAt: _c, ...v } = toVenue(r);
-      return { ...v, events: events.get(v.id) ?? [] };
+      const v = toVenue(r);
+      return {
+        id: v.id,
+        name: v.name,
+        category: v.category,
+        description: v.description,
+        address: v.address,
+        lat: v.lat,
+        lon: v.lon,
+        events: events.get(v.id) ?? [],
+      };
     });
   }
 
   venueExists(venueId: string): boolean {
-    return Boolean(this.first('SELECT 1 AS x FROM venues WHERE id = ? AND published = 1', venueId));
+    return Boolean(this.first("SELECT 1 AS x FROM venues WHERE id = ? AND published = 1 AND status = 'verified'", venueId));
   }
 
   /** В Telegram SSID неизвестен — совпадения по адресу сети достаточно */
   venueIdForNetwork(networkKey: string): string | null {
     const r = this.first(
       `SELECT v.id FROM venue_networks n JOIN venues v ON v.id = n.venue_id
-       WHERE n.network_key = ? AND v.published = 1 ORDER BY n.created_at LIMIT 1`,
+       WHERE n.network_key = ? AND v.published = 1 AND v.status = 'verified' ORDER BY n.created_at LIMIT 1`,
       networkKey,
     );
     return r ? (r.id as string) : null;
   }
 
   publicVenue(venueId: string): PublicVenue | null {
-    const r = this.first('SELECT * FROM venues WHERE id = ? AND published = 1', venueId);
+    const r = this.first("SELECT * FROM venues WHERE id = ? AND published = 1 AND status = 'verified'", venueId);
     return r ? this.toPublic([r], Date.now())[0]! : null;
   }
 
   publicVenuesInBBox([minLon, minLat, maxLon, maxLat]: BBox): PublicVenue[] {
     const rows = this.all(
-      `SELECT * FROM venues WHERE published = 1 AND lat IS NOT NULL AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? LIMIT 300`,
+      `SELECT * FROM venues WHERE published = 1 AND status = 'verified' AND lat IS NOT NULL
+       AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? LIMIT 300`,
       minLat, maxLat, minLon, maxLon,
     );
     return this.toPublic(rows, Date.now());

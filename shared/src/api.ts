@@ -37,6 +37,8 @@ export type Credentials = z.infer<typeof credentialsSchema>;
 export interface Account {
   id: string;
   email: string;
+  /** администратор модерации (Telegram-версия) */
+  isAdmin?: boolean;
 }
 
 export interface AuthResponse {
@@ -45,6 +47,28 @@ export interface AuthResponse {
 }
 
 // ── Заведение ───────────────────────────────────────────────────────────────
+
+// ── Проверка реквизитов ─────────────────────────────────────────────────────
+
+/** Проверка ИНН по контрольным числам (10 цифр — организация, 12 — ИП/физлицо). */
+export function isValidInn(inn: string): boolean {
+  if (!/^\d{10}$|^\d{12}$/.test(inn)) return false;
+  const d = inn.split('').map(Number);
+  const check = (coef: number[]) => (coef.reduce((s, c, i) => s + c * d[i]!, 0) % 11) % 10;
+  if (d.length === 10) return check([2, 4, 10, 3, 5, 9, 4, 6, 8]) === d[9];
+  return check([7, 2, 4, 10, 3, 5, 9, 4, 6, 8]) === d[10] && check([3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8]) === d[11];
+}
+
+export const innSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{10}$|^\d{12}$/, 'ИНН — 10 цифр (организация) или 12 (ИП)')
+  .refine(isValidInn, 'ИНН не прошёл проверку контрольной суммы');
+
+export const phoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\+?[0-9][0-9\s\-()]{6,19}$/, 'Телефон в формате +7 999 123-45-67');
 
 export const venueInputSchema = z
   .object({
@@ -55,6 +79,9 @@ export const venueInputSchema = z
     lat: z.number().min(-90).max(90).nullable(),
     lon: z.number().min(-180).max(180).nullable(),
     published: z.boolean(),
+    /** ИНН и телефон заведения — для проверки модератором (обязательны в Telegram-версии) */
+    inn: innSchema.nullable().optional(),
+    phone: phoneSchema.nullable().optional(),
   })
   .refine((v) => (v.lat === null) === (v.lon === null), {
     message: 'Укажите обе координаты или ни одной',
@@ -62,10 +89,64 @@ export const venueInputSchema = z
   });
 export type VenueInput = z.infer<typeof venueInputSchema>;
 
+// ── Модерация ──────────────────────────────────────────────────────────────
+
+export const VENUE_STATUSES = [
+  { id: 'pending', label: 'На проверке', hint: 'Гости пока не видят заведение. Обычно проверка занимает до суток.' },
+  { id: 'verified', label: 'Подтверждено', hint: 'Заведение видно гостям, на карте и по QR.' },
+  { id: 'rejected', label: 'Отклонено', hint: 'Исправьте данные и отправьте на проверку снова.' },
+  { id: 'suspended', label: 'Заблокировано', hint: 'Заведение скрыто модератором.' },
+] as const;
+export type VenueStatus = (typeof VENUE_STATUSES)[number]['id'];
+export const venueStatusSchema = z.enum(['pending', 'verified', 'rejected', 'suspended']);
+
+/** Причины отклонения (кнопки в боте и в админке) */
+export const REJECT_REASONS = [
+  { id: 'inn', label: 'ИНН не соответствует заведению' },
+  { id: 'fake', label: 'Похоже на фейк или мошенничество' },
+  { id: 'address', label: 'Не удалось подтвердить адрес' },
+  { id: 'incomplete', label: 'Недостаточно данных' },
+] as const;
+
+export interface VenueModeration {
+  status: VenueStatus;
+  /** причина отклонения или блокировки */
+  note: string | null;
+  submittedAt: number | null;
+  reviewedAt: number | null;
+}
+
 export interface Venue extends VenueInput {
   id: string;
   createdAt: number;
+  /** нет у Node-сервера (там заведения публикуются сразу) */
+  moderation?: VenueModeration;
 }
+
+/** Заявка глазами модератора */
+export interface AdminVenue extends Venue {
+  moderation: VenueModeration;
+  owner: { tgId: number; name: string; username: string | null };
+  networks: (VenueNetwork & { geo: string | null })[];
+  /** откуда подана заявка (город и провайдер по данным Cloudflare) */
+  submittedFrom: string | null;
+  reports: number;
+}
+
+export const moderationInputSchema = z.object({
+  status: venueStatusSchema,
+  note: z.string().trim().max(300).nullable(),
+});
+
+export const VENUE_REPORT_REASONS = [
+  { id: 'fake', label: 'Такого заведения нет / фейк' },
+  { id: 'scam', label: 'Мошенничество' },
+  { id: 'wrong', label: 'Неверные данные или адрес' },
+] as const;
+export const venueReportSchema = z.object({
+  venueId: z.string().regex(/^[A-Za-z0-9_-]{8,32}$/),
+  reason: z.enum(['fake', 'scam', 'wrong']),
+});
 
 // ── Wi‑Fi сети заведения ────────────────────────────────────────────────────
 // Сеть заведения = публичный адрес (или префикс), через который выходит его Wi‑Fi,
