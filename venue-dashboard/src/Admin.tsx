@@ -1,9 +1,77 @@
-// Модерация заведений (Telegram-версия): заявки, проверка реквизитов, решения.
+// Админка (Telegram-версия): заявки заведений, команда администраторов, баны пользователей.
 import { useEffect, useState, type FormEvent } from 'react';
-import { REJECT_REASONS, VENUE_STATUSES, type AdminVenue, type VenueStatus } from '@ryadom/shared';
+import {
+  REJECT_REASONS,
+  VENUE_STATUSES,
+  type Account,
+  type AdminPermission,
+  type AdminVenue,
+  type VenueStatus,
+} from '@ryadom/shared';
 import { ApiRequestError, api, errorMessage } from './api';
+import { adminTabsFor, permissionLabel, permsSentence } from './access';
+import { BansPage } from './AdminBans';
+import { TeamPage } from './AdminTeam';
 import { categoryOf, formatDateTime } from './format';
-import { Banner, Field, Loading, StatusPill, venueStatusInfo } from './ui';
+import { ADMIN_TABS, hrefs, type AdminTab } from './routes';
+import { Banner, Field, Loading, RoleBadge, StatusPill, venueStatusInfo } from './ui';
+
+// ── Раздел «Модерация»: шапка с ролью и вкладки по правам ───────────────────
+
+export function AdminArea({ account, tab }: { account: Account; tab: AdminTab }) {
+  const tabs = adminTabsFor(account);
+  const permissions = account.permissions ?? [];
+
+  if (!tabs.length) {
+    return (
+      <Banner kind="info">
+        Раздел только для администраторов «Рядом». Попросите владельца прислать приглашение в команду.
+      </Banner>
+    );
+  }
+
+  const active = tabs.includes(tab) ? tab : tabs[0]!;
+  const owner = account.role === 'owner';
+
+  return (
+    <>
+      <div className="page-head admin-head">
+        <div>
+          <div className="admin-title">
+            <h1>Модерация</h1>
+            <RoleBadge role={owner ? 'owner' : 'admin'} />
+          </div>
+          <p className="muted">
+            {owner
+              ? 'У вас все права: заявки, блокировки, баны и команда администраторов.'
+              : `Вы можете ${permsSentence(permissions)}.`}
+          </p>
+        </div>
+      </div>
+
+      {tabs.length > 1 && (
+        <nav className="tabs" aria-label="Разделы модерации">
+          {ADMIN_TABS.filter((t) => tabs.includes(t.id)).map((t) => (
+            <a
+              key={t.id}
+              href={hrefs.admin(t.id)}
+              className={`tab${t.id === active ? ' active' : ''}`}
+              aria-current={t.id === active ? 'page' : undefined}
+            >
+              {t.label}
+            </a>
+          ))}
+        </nav>
+      )}
+
+      {active === 'venues' && <VenuesModeration permissions={permissions} />}
+      {active === 'team' && <TeamPage />}
+      {active === 'bans' && <BansPage />}
+    </>
+  );
+}
+
+// ── Заявки заведений ────────────────────────────────────────────────────────
 
 const EMPTY: Record<VenueStatus, { icon: string; text: string }> = {
   pending: { icon: '🎉', text: 'Новых заявок нет — все заведения проверены.' },
@@ -12,8 +80,11 @@ const EMPTY: Record<VenueStatus, { icon: string; text: string }> = {
   suspended: { icon: '🛡️', text: 'Заблокированных заведений нет.' },
 };
 
-export function AdminPage() {
-  const [filter, setFilter] = useState<VenueStatus>('pending');
+function VenuesModeration({ permissions }: { permissions: AdminPermission[] }) {
+  // только с правом блокировки — начинаем с подтверждённых: заявки такой администратор не решает
+  const [filter, setFilter] = useState<VenueStatus>(() =>
+    permissions.includes('venues.review') ? 'pending' : 'verified',
+  );
   const [venues, setVenues] = useState<AdminVenue[] | null>(null);
   const [error, setError] = useState<{ message: string; forbidden: boolean } | null>(null);
   const [reload, setReload] = useState(0);
@@ -39,11 +110,8 @@ export function AdminPage() {
 
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>Модерация</h1>
-          <p className="muted">Проверьте ИНН, адрес и Wi‑Fi — гости увидят заведение только после подтверждения.</p>
-        </div>
+      <div className="tab-intro">
+        <p className="muted">Проверьте ИНН, адрес и Wi‑Fi — гости увидят заведение только после подтверждения.</p>
         <button type="button" className="btn btn-secondary btn-small" onClick={() => setReload((n) => n + 1)}>
           ↻ Обновить
         </button>
@@ -85,7 +153,7 @@ export function AdminPage() {
         <ul className="admin-list">
           {venues.map((v) => (
             <li key={v.id}>
-              <AdminVenueCard venue={v} filter={filter} onChange={replace} />
+              <AdminVenueCard venue={v} filter={filter} permissions={permissions} onChange={replace} />
             </li>
           ))}
         </ul>
@@ -106,10 +174,12 @@ type ReasonId = (typeof REJECT_REASONS)[number]['id'] | 'other';
 function AdminVenueCard({
   venue: v,
   filter,
+  permissions,
   onChange,
 }: {
   venue: AdminVenue;
   filter: VenueStatus;
+  permissions: AdminPermission[];
   onChange: (v: AdminVenue) => void;
 }) {
   const [decision, setDecision] = useState<Decision | null>(null);
@@ -118,6 +188,18 @@ function AdminVenueCard({
   const [done, setDone] = useState<VenueStatus | null>(null);
   const cat = categoryOf(v.category);
   const m = v.moderation;
+
+  // Как на сервере: блокировка и любое действие с заблокированным заведением — право venues.suspend,
+  // остальные решения по заявке — venues.review.
+  const suspended = m.status === 'suspended';
+  const canDecide = permissions.includes(suspended ? 'venues.suspend' : 'venues.review');
+  const can = {
+    verify: canDecide && m.status !== 'verified',
+    reject: canDecide && m.status !== 'rejected',
+    suspend: !suspended && permissions.includes('venues.suspend'),
+    pending: canDecide && m.status !== 'pending',
+  };
+  const anyAction = can.verify || can.reject || can.suspend || can.pending;
 
   async function apply(status: VenueStatus, note: string | null) {
     setBusy(true);
@@ -270,19 +352,19 @@ function AdminVenueCard({
           onCancel={() => setDecision(null)}
           onSubmit={(note) => void apply(decision, note)}
         />
-      ) : (
+      ) : anyAction ? (
         <div className="admin-actions">
-          {m.status !== 'verified' && (
+          {can.verify && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void apply('verified', null)}>
-              ✓ Подтвердить
+              ✓ {suspended ? 'Разблокировать' : 'Подтвердить'}
             </button>
           )}
-          {m.status !== 'rejected' && (
+          {can.reject && (
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDecision('rejected')}>
               Отклонить
             </button>
           )}
-          {m.status !== 'suspended' && (
+          {can.suspend && (
             <button
               type="button"
               className="btn btn-danger-ghost"
@@ -292,12 +374,17 @@ function AdminVenueCard({
               Заблокировать
             </button>
           )}
-          {m.status !== 'pending' && (
+          {can.pending && (
             <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void apply('pending', null)}>
               Вернуть на проверку
             </button>
           )}
         </div>
+      ) : (
+        <p className="admin-no-rights">
+          🔒 {suspended ? 'Снять блокировку' : 'Решить заявку'} может администратор с правом «
+          {permissionLabel(suspended ? 'venues.suspend' : 'venues.review')}».
+        </p>
       )}
     </article>
   );

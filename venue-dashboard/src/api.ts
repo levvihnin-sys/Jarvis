@@ -1,12 +1,15 @@
 // Типизированный клиент REST API кабинета (контракт — docs/API.md и shared/src/api.ts).
 import type {
   Account,
+  AdminPermission,
   AdminVenue,
   ApiError,
   AuthResponse,
   Credentials,
   EventInput,
   NetworkInput,
+  TeamResponse,
+  UserBan,
   Venue,
   VenueEvent,
   VenueInput,
@@ -24,14 +27,39 @@ export interface AuthMethods {
   botUsername?: string;
 }
 
+interface TelegramWebApp {
+  initData?: string;
+  ready?: () => void;
+  expand?: () => void;
+  openTelegramLink?: (url: string) => void;
+}
+
+function telegramWebApp(): TelegramWebApp | null {
+  return (window as unknown as { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp ?? null;
+}
+
 /** initData, если кабинет открыт внутри Telegram */
 export function telegramInitData(): string | null {
-  const w = window as unknown as { Telegram?: { WebApp?: { initData?: string; ready?: () => void; expand?: () => void } } };
-  const app = w.Telegram?.WebApp;
+  const app = telegramWebApp();
   if (!app?.initData) return null;
   app.ready?.();
   app.expand?.();
   return app.initData;
+}
+
+/**
+ * Открыть ссылку t.me внутри Telegram средствами Mini App (иначе WebView откроет её как сайт).
+ * Вне Telegram SDK перенаправил бы саму страницу кабинета — поэтому false, и ссылку открывает браузер.
+ */
+export function openInTelegram(url: string): boolean {
+  const app = telegramWebApp();
+  if (!app?.initData || typeof app.openTelegramLink !== 'function') return false;
+  try {
+    app.openTelegramLink(url);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function getToken(): string | null {
@@ -180,6 +208,12 @@ export interface ModerationRequest {
   note: string | null;
 }
 
+/** Тело POST /api/admin/invites и PUT /api/admin/team/:tgId (permissionsInputSchema) */
+export interface PermissionsRequest {
+  permissions: AdminPermission[];
+  label?: string;
+}
+
 export const api = {
   register: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/register', c, false),
   login: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/login', c, false),
@@ -225,6 +259,18 @@ export const api = {
   adminVenue: (id: string) => request<AdminVenue>('GET', adminPath(id)),
   setVenueStatus: (id: string, input: ModerationRequest) =>
     request<AdminVenue>('POST', `${adminPath(id)}/status`, input),
+
+  // Баны пользователей (право users.bans)
+  bans: () => request<{ bans: UserBan[] }>('GET', '/api/admin/bans').then((r) => r.bans),
+  unban: (tgId: number) => request<void>('DELETE', `/api/admin/bans/${enc(String(tgId))}`),
+
+  // Команда администраторов (только владелец)
+  team: () => request<TeamResponse>('GET', '/api/admin/team'),
+  createInvite: (input: PermissionsRequest) => request<TeamResponse>('POST', '/api/admin/invites', input),
+  revokeInvite: (code: string) => request<void>('DELETE', `/api/admin/invites/${enc(code)}`),
+  updateAdmin: (tgId: number, input: PermissionsRequest) =>
+    request<TeamResponse>('PUT', `/api/admin/team/${enc(String(tgId))}`, input),
+  removeAdmin: (tgId: number) => request<void>('DELETE', `/api/admin/team/${enc(String(tgId))}`),
 };
 
 /** Текст ошибки для показа пользователю. */

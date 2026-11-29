@@ -1774,3 +1774,301 @@ textarea:focus {
     width: auto;
   }
 }
+
+/* ── Админка: роль, вкладки, команда, баны ───────────────────────────── */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.admin-head {
+  margin-bottom: 16px;
+}
+.admin-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 4px;
+}
+.admin-title h1 {
+  margin-bottom: 0;
+}
+.role-badge {
+  font-size: 12.5px;
+  padding: 3px 10px;
+  gap: 5px;
+}
+.role-badge-owner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent);
+}
+.role-badge-admin {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-soft-border);
+}
+.tab-intro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+}
+.stack > .tab-intro {
+  margin-bottom: 0;
+}
+.tab-intro p {
+  max-width: 640px;
+}
+.tab-intro .btn {
+  flex: none;
+}
+.admin-no-rights {
+  font-size: 13.5px;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+/* команда */
+.team-section {
+  gap: 10px;
+}
+.team-section .group-title {
+  margin: 4px 0 0;
+}
+.avatar {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 17px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.avatar-owner {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.member-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.member-title {
+  flex: 1;
+  min-width: 0;
+}
+.member-title h3 {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.member-title p {
+  overflow-wrap: anywhere;
+}
+.member-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+}
+.member-label {
+  font-size: 13px;
+  color: var(--text);
+}
+.member-head > .pill {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.member-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.perm-list {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.perm-list legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.perm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.perm:hover {
+  border-color: var(--accent);
+}
+.perm.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.perm input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+.perm-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.perm-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.perm.on .perm-label {
+  color: var(--accent-ink);
+}
+.perm-hint {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.perm-list.has-error .perm {
+  border-color: var(--danger);
+}
+.perm-list:disabled .perm {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.perm-summary {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13.5px;
+}
+.perm-summary li {
+  display: flex;
+  gap: 8px;
+}
+.perm-summary li.off {
+  color: var(--muted);
+}
+.perm-mark {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.perm-summary li.on .perm-mark {
+  color: var(--success);
+}
+
+.invite-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-border);
+}
+.invite-ready-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.invite-ready-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--success);
+  color: #fff;
+  font-weight: 800;
+}
+.invite-link {
+  font-size: 13.5px;
+  line-height: 1.45;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  word-break: break-all;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.invite-expiry {
+  font-size: 14px;
+  font-weight: 600;
+}
+.invite-another {
+  align-self: flex-start;
+  font-size: 14px;
+}
+.row-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .tab-intro p {
+    font-size: 14px;
+  }
+  .segmented-wrap button {
+    white-space: normal;
+    padding: 8px 8px;
+    line-height: 1.25;
+  }
+  .member-actions .btn,
+  .member-actions .btn-primary {
+    flex: 1 1 auto;
+  }
+  .member-actions .push-right {
+    width: auto;
+  }
+  .invite-actions .btn {
+    flex: 1 1 100%;
+  }
+  .row-actions {
+    width: 100%;
+    padding-left: 48px;
+  }
+  .row-actions .btn {
+    flex: 1;
+  }
+}
