@@ -5,12 +5,17 @@ import {
   describeNetworkKey,
   toBase64Url,
   type Account,
+  type AdminInvite,
+  type AdminMember,
+  type AdminPermission,
   type AdminVenue,
   type BBox,
   type EventInput,
   type InterestId,
   type PublicVenue,
+  type TeamResponse,
   type TgUser,
+  type UserBan,
   type Venue,
   type VenueCategory,
   type VenueEvent,
@@ -71,7 +76,31 @@ const MIGRATIONS: string[] = [
      reason TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (venue_id, reporter_tg)
    );
    CREATE INDEX IF NOT EXISTS venues_status ON venues(status);`,
+  // v3 — владелец и команда администраторов с правами
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS admins (
+     tg_id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, label TEXT,
+     permissions TEXT NOT NULL, added_by INTEGER, added_at INTEGER NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS admin_invites (
+     code TEXT PRIMARY KEY, label TEXT, permissions TEXT NOT NULL, created_by INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL, used_by INTEGER, used_at INTEGER
+   );`,
 ];
+
+const ALL_PERMISSIONS: AdminPermission[] = ['venues.review', 'venues.suspend', 'users.bans'];
+const INVITE_TTL_MS = 24 * 3600 * 1000;
+
+export interface OwnerInfo {
+  tgId: number;
+  name: string;
+  username: string | null;
+}
+
+export interface Access {
+  role: 'owner' | 'admin' | null;
+  permissions: AdminPermission[];
+}
 
 /** Изменение этих полей у подтверждённого заведения отправляет его на повторную проверку */
 const CRITICAL_FIELDS = ['name', 'category', 'address', 'lat', 'lon', 'inn'] as const;
@@ -436,6 +465,131 @@ export class RegistryDO extends DurableObject<Env> {
 
   clearPresence(tgId: number, zoneKey: string): void {
     this.run('DELETE FROM presence WHERE tg_id = ? AND zone_key = ?', tgId, zoneKey);
+  }
+
+  // ── Владелец и команда ─────────────────────────────────────────────────
+
+  owner(envOwnerId?: number): OwnerInfo | null {
+    const r = this.first("SELECT value FROM settings WHERE key = 'owner'");
+    const bound = r ? (JSON.parse(r.value as string) as OwnerInfo) : null;
+    if (envOwnerId && (!bound || bound.tgId !== envOwnerId)) return { tgId: envOwnerId, name: '', username: null };
+    return bound;
+  }
+
+  /**
+   * Владелец задаётся OWNER_TG_ID или OWNER_USERNAME. Во втором случае при первом появлении человека с этим
+   * username его числовой ID закрепляется навсегда (потом username можно сменить — права останутся).
+   */
+  ensureOwner(user: TgUser, ownerUsername: string | undefined, envOwnerId: number | undefined): boolean {
+    const name = [user.first_name, user.last_name].filter(Boolean).join(' ');
+    const current = this.owner(envOwnerId);
+    const wanted = (ownerUsername ?? '').trim().replace(/^@/, '').toLowerCase();
+    const isOwner =
+      (current !== null && current.tgId === user.id) ||
+      (current === null && wanted !== '' && (user.username ?? '').toLowerCase() === wanted);
+    if (!isOwner) return false;
+    const info: OwnerInfo = { tgId: user.id, name, username: user.username ?? null };
+    this.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('owner', ?)", JSON.stringify(info));
+    this.run('DELETE FROM admins WHERE tg_id = ?', user.id); // владелец не числится среди администраторов
+    return true;
+  }
+
+  access(tgId: number, envOwnerId?: number): Access {
+    if (this.owner(envOwnerId)?.tgId === tgId) return { role: 'owner', permissions: [...ALL_PERMISSIONS] };
+    const r = this.first('SELECT permissions FROM admins WHERE tg_id = ?', tgId);
+    if (!r) return { role: null, permissions: [] };
+    return { role: 'admin', permissions: JSON.parse(r.permissions as string) as AdminPermission[] };
+  }
+
+  /** Кому слать уведомления: владельцу и администраторам с любым из прав */
+  recipients(perms: AdminPermission[], envOwnerId?: number): number[] {
+    const out = new Set<number>();
+    const owner = this.owner(envOwnerId);
+    if (owner) out.add(owner.tgId);
+    for (const r of this.all('SELECT tg_id, permissions FROM admins')) {
+      const p = JSON.parse(r.permissions as string) as AdminPermission[];
+      if (perms.some((x) => p.includes(x))) out.add(r.tg_id as number);
+    }
+    return [...out];
+  }
+
+  team(botUsername: string, envOwnerId?: number): TeamResponse {
+    const admins: AdminMember[] = this.all('SELECT * FROM admins ORDER BY added_at').map((r) => ({
+      tgId: r.tg_id as number,
+      name: r.name as string,
+      username: (r.username as string | null) ?? null,
+      label: (r.label as string | null) ?? null,
+      permissions: JSON.parse(r.permissions as string) as AdminPermission[],
+      addedAt: r.added_at as number,
+    }));
+    const invites: AdminInvite[] = this.all(
+      'SELECT * FROM admin_invites WHERE used_by IS NULL AND expires_at > ? ORDER BY expires_at',
+      Date.now(),
+    ).map((r) => ({
+      code: r.code as string,
+      link: `https://t.me/${botUsername}?start=adm_${r.code as string}`,
+      label: (r.label as string | null) ?? null,
+      permissions: JSON.parse(r.permissions as string) as AdminPermission[],
+      expiresAt: r.expires_at as number,
+    }));
+    return { owner: this.owner(envOwnerId), admins, invites };
+  }
+
+  createInvite(permissions: AdminPermission[], label: string | null, createdBy: number): { code: string; expiresAt: number } {
+    const code = toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+    const expiresAt = Date.now() + INVITE_TTL_MS;
+    this.run(
+      'INSERT INTO admin_invites (code, label, permissions, created_by, expires_at) VALUES (?, ?, ?, ?, ?)',
+      code, label, JSON.stringify([...new Set(permissions)]), createdBy, expiresAt,
+    );
+    return { code, expiresAt };
+  }
+
+  revokeInvite(code: string): boolean {
+    return this.run('DELETE FROM admin_invites WHERE code = ? AND used_by IS NULL', code) > 0;
+  }
+
+  acceptInvite(
+    code: string,
+    user: TgUser,
+    envOwnerId?: number,
+  ): { ok: true; permissions: AdminPermission[]; createdBy: number; label: string | null } | { ok: false; reason: string } {
+    const r = this.first('SELECT * FROM admin_invites WHERE code = ?', code);
+    if (!r || r.used_by !== null) return { ok: false, reason: 'Приглашение не найдено или уже использовано' };
+    if ((r.expires_at as number) < Date.now()) return { ok: false, reason: 'Срок приглашения истёк — попросите новое' };
+    if (this.owner(envOwnerId)?.tgId === user.id) return { ok: false, reason: 'Вы владелец — у вас уже есть все права' };
+    const permissions = JSON.parse(r.permissions as string) as AdminPermission[];
+    const name = [user.first_name, user.last_name].filter(Boolean).join(' ');
+    this.ctx.storage.transactionSync(() => {
+      this.run(
+        'INSERT OR REPLACE INTO admins (tg_id, name, username, label, permissions, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        user.id, name, user.username ?? null, (r.label as string | null) ?? null, JSON.stringify(permissions), r.created_by as number, Date.now(),
+      );
+      this.run('UPDATE admin_invites SET used_by = ?, used_at = ? WHERE code = ?', user.id, Date.now(), code);
+    });
+    return { ok: true, permissions, createdBy: r.created_by as number, label: (r.label as string | null) ?? null };
+  }
+
+  setAdmin(tgId: number, permissions: AdminPermission[], label: string | null | undefined): boolean {
+    const changed = label === undefined
+      ? this.run('UPDATE admins SET permissions = ? WHERE tg_id = ?', JSON.stringify([...new Set(permissions)]), tgId)
+      : this.run('UPDATE admins SET permissions = ?, label = ? WHERE tg_id = ?', JSON.stringify([...new Set(permissions)]), label, tgId);
+    return changed > 0;
+  }
+
+  removeAdmin(tgId: number): boolean {
+    return this.run('DELETE FROM admins WHERE tg_id = ?', tgId) > 0;
+  }
+
+  listBans(): UserBan[] {
+    return this.all('SELECT tg_id, until FROM bans WHERE until > ? ORDER BY until', Date.now()).map((r) => ({
+      tgId: r.tg_id as number,
+      until: r.until as number,
+    }));
+  }
+
+  unban(tgId: number): boolean {
+    return this.run('DELETE FROM bans WHERE tg_id = ?', tgId) > 0;
   }
 
   presenceZone(tgId: number): string | null {

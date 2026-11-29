@@ -37,8 +37,60 @@ export type Credentials = z.infer<typeof credentialsSchema>;
 export interface Account {
   id: string;
   email: string;
-  /** администратор модерации (Telegram-версия) */
+  /** есть хоть одно право модерации (Telegram-версия) */
   isAdmin?: boolean;
+  /** owner — владелец сервиса, admin — администратор с набором прав */
+  role?: 'owner' | 'admin' | null;
+  permissions?: AdminPermission[];
+}
+
+// ── Команда администраторов ─────────────────────────────────────────────────
+
+export const ADMIN_PERMISSIONS = [
+  { id: 'venues.review', label: 'Проверять заявки заведений', hint: 'Подтверждать, отклонять, возвращать на проверку' },
+  { id: 'venues.suspend', label: 'Блокировать заведения', hint: 'Скрывать и разблокировать подтверждённые заведения' },
+  { id: 'users.bans', label: 'Снимать баны пользователей', hint: 'Видеть автоматические баны по жалобам и снимать их' },
+] as const;
+export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number]['id'];
+export const adminPermissionSchema = z.enum(['venues.review', 'venues.suspend', 'users.bans']);
+
+export const ADMIN_ROLE_PRESETS = [
+  { id: 'moderator', label: 'Модератор', permissions: ['venues.review'] },
+  { id: 'senior', label: 'Старший модератор', permissions: ['venues.review', 'venues.suspend', 'users.bans'] },
+] as const satisfies readonly { id: string; label: string; permissions: readonly AdminPermission[] }[];
+
+export const permissionsInputSchema = z.object({
+  permissions: z.array(adminPermissionSchema).min(1, 'Выберите хотя бы одно право').max(10),
+  /** подпись для себя: «Аня, модератор Москвы» */
+  label: z.string().trim().max(60).optional(),
+});
+
+export interface AdminMember {
+  tgId: number;
+  name: string;
+  username: string | null;
+  label: string | null;
+  permissions: AdminPermission[];
+  addedAt: number;
+}
+
+export interface AdminInvite {
+  code: string;
+  link: string;
+  label: string | null;
+  permissions: AdminPermission[];
+  expiresAt: number;
+}
+
+export interface TeamResponse {
+  owner: { tgId: number; name: string; username: string | null } | null;
+  admins: AdminMember[];
+  invites: AdminInvite[];
+}
+
+export interface UserBan {
+  tgId: number;
+  until: number;
 }
 
 export interface AuthResponse {

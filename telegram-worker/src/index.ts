@@ -3,6 +3,7 @@ import {
   eventInputSchema,
   hashSsid,
   moderationInputSchema,
+  permissionsInputSchema,
   venueReportSchema,
   venueStatusSchema,
   isBBoxValid,
@@ -13,6 +14,7 @@ import {
   tgLocationSchema,
   venueIdFromStartParam,
   venueInputSchema,
+  type AdminPermission,
   type AuthResponse,
   type BBox,
   type InterestId,
@@ -25,7 +27,7 @@ import { handleWebhook, setupBot } from './bot';
 import { mapStore, registry, zoneStub, type Env } from './env';
 import { HttpError, errorResponse, json, noContent, notFound, parse, readJson, unauthorized } from './http';
 import { assignZone, clientIp, displayName, pidFor, verifyInitData } from './identity';
-import { applyStatus, geoOf, isAdmin, notifyAdmins } from './moderation';
+import { accessOf, applyStatus, can, ensureOwner, envOwnerId, geoOf, notifyAdmins } from './moderation';
 import type { SessionInfo } from './zone';
 
 export { MapDO } from './map';
@@ -106,8 +108,13 @@ async function route(req: Request, url: URL, env: Env, ctx: ExecutionContext): P
     const { initData } = parse(z.object({ initData: z.string().max(4096) }), await readJson(req));
     const init = await verifyInitData(env, initData);
     if (!init) throw unauthorized('Откройте кабинет заново через бота');
+    await ensureOwner(env, init.user);
     const login = await registry(env).loginTelegram(init.user);
-    const body: AuthResponse = { ...login, account: { ...login.account, isAdmin: isAdmin(env, init.user.id) } };
+    const access = await accessOf(env, init.user.id);
+    const body: AuthResponse = {
+      ...login,
+      account: { ...login.account, isAdmin: access.permissions.length > 0, role: access.role, permissions: access.permissions },
+    };
     return json(body);
   }
   if ((path === '/api/auth/login' || path === '/api/auth/register') && method === 'POST') {
@@ -120,7 +127,8 @@ async function route(req: Request, url: URL, env: Env, ctx: ExecutionContext): P
   }
   if (path === '/api/auth/me') {
     const { tgId, ...account } = await requireAccount(env, req);
-    return json({ account: { ...account, isAdmin: isAdmin(env, tgId) } });
+    const access = await accessOf(env, tgId);
+    return json({ account: { ...account, isAdmin: access.permissions.length > 0, role: access.role, permissions: access.permissions } });
   }
 
   // ── Жалоба гостя на заведение ──────────────────────────────────────────
@@ -221,33 +229,83 @@ function requireRequisites(input: { inn?: string | null; phone?: string | null }
   if (issues.length) throw new HttpError(400, 'validation', 'Заполните реквизиты для проверки', issues);
 }
 
-async function requireAdmin(env: Env, req: Request) {
-  const account = await requireAccount(env, req);
-  if (!isAdmin(env, account.tgId)) throw new HttpError(403, 'forbidden', 'Только для администраторов');
-  return account;
-}
+const forbidden = (m = 'Недостаточно прав') => new HttpError(403, 'forbidden', m);
 
 async function admin(req: Request, url: URL, env: Env, origin: string): Promise<Response> {
-  const account = await requireAdmin(env, req);
+  const account = await requireAccount(env, req);
+  const access = await accessOf(env, account.tgId);
+  const has = (p: AdminPermission) => access.permissions.includes(p);
+  if (!access.permissions.length) throw forbidden('Только для администраторов');
   const reg = registry(env);
-  const m = /^\/api\/admin\/venues(?:\/([^/]+))?(?:\/(status))?$/.exec(url.pathname);
-  if (!m) throw notFound();
-  const [, venueId, action] = m;
-  if (!venueId && req.method === 'GET') {
-    const st = url.searchParams.get('status');
-    const status = st ? venueStatusSchema.parse(st) : null;
-    return json({ venues: await reg.adminVenues(status) });
+  const path = url.pathname;
+  const method = req.method;
+
+  // ── Заведения ──
+  const vm = /^\/api\/admin\/venues(?:\/([^/]+))?(?:\/(status))?$/.exec(path);
+  if (vm) {
+    const [, venueId, action] = vm;
+    if (!has('venues.review') && !has('venues.suspend')) throw forbidden();
+    if (!venueId && method === 'GET') {
+      const st = url.searchParams.get('status');
+      const status = st ? venueStatusSchema.parse(st) : null;
+      return json({ venues: await reg.adminVenues(status) });
+    }
+    if (venueId && !action && method === 'GET') {
+      const v = await reg.adminVenue(venueId);
+      if (!v) throw notFound();
+      return json(v);
+    }
+    if (venueId && action === 'status' && method === 'POST') {
+      const input = parse(moderationInputSchema, await readJson(req));
+      const current = await reg.adminVenue(venueId);
+      if (!current) throw notFound();
+      // блокировка и снятие блокировки — отдельное право
+      const needs: AdminPermission =
+        input.status === 'suspended' || current.moderation.status === 'suspended' ? 'venues.suspend' : 'venues.review';
+      if (!has(needs)) throw forbidden(needs === 'venues.suspend' ? 'Нет права блокировать заведения' : 'Нет права проверять заявки');
+      const venue = await applyStatus(env, origin, venueId, input.status, input.note, account.tgId);
+      if (!venue) throw notFound();
+      return json(await reg.adminVenue(venueId));
+    }
+    throw notFound();
   }
-  if (venueId && !action && req.method === 'GET') {
-    const v = await reg.adminVenue(venueId);
-    if (!v) throw notFound();
-    return json(v);
+
+  // ── Баны пользователей ──
+  const bm = /^\/api\/admin\/bans(?:\/(\d+))?$/.exec(path);
+  if (bm) {
+    if (!has('users.bans')) throw forbidden('Нет права снимать баны');
+    if (!bm[1] && method === 'GET') return json({ bans: await reg.listBans() });
+    if (bm[1] && method === 'DELETE') {
+      if (!(await reg.unban(Number(bm[1])))) throw notFound();
+      return noContent();
+    }
+    throw notFound();
   }
-  if (venueId && action === 'status' && req.method === 'POST') {
-    const input = parse(moderationInputSchema, await readJson(req));
-    const venue = await applyStatus(env, origin, venueId, input.status, input.note, account.tgId);
-    if (!venue) throw notFound();
-    return json(await reg.adminVenue(venueId));
+
+  // ── Команда: только владелец ──
+  if (path === '/api/admin/team' || path.startsWith('/api/admin/team/') || path.startsWith('/api/admin/invites')) {
+    if (access.role !== 'owner') throw forbidden('Управлять командой может только владелец');
+    if (path === '/api/admin/team' && method === 'GET') return json(await reg.team(env.BOT_USERNAME, envOwnerId(env)));
+    if (path === '/api/admin/invites' && method === 'POST') {
+      const input = parse(permissionsInputSchema, await readJson(req));
+      await reg.createInvite(input.permissions, input.label ?? null, account.tgId);
+      return json(await reg.team(env.BOT_USERNAME, envOwnerId(env)), 201);
+    }
+    const im = /^\/api\/admin\/invites\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (im && method === 'DELETE') {
+      if (!(await reg.revokeInvite(im[1]!))) throw notFound();
+      return noContent();
+    }
+    const tm = /^\/api\/admin\/team\/(\d+)$/.exec(path);
+    if (tm && method === 'PUT') {
+      const input = parse(permissionsInputSchema, await readJson(req));
+      if (!(await reg.setAdmin(Number(tm[1]), input.permissions, input.label))) throw notFound();
+      return json(await reg.team(env.BOT_USERNAME, envOwnerId(env)));
+    }
+    if (tm && method === 'DELETE') {
+      if (!(await reg.removeAdmin(Number(tm[1])))) throw notFound();
+      return noContent();
+    }
   }
   throw notFound();
 }
@@ -298,7 +356,7 @@ async function cabinet(req: Request, url: URL, env: Env, ctx: ExecutionContext, 
     if (!itemId && method === 'POST') {
       const input = parse(networkInputSchema, await readJson(req));
       // Иначе мошенник мог бы вписать адрес чужого кафе и подменить его название у гостей
-      if (input.address && !isAdmin(env, account.tgId)) {
+      if (input.address && !(await can(env, account.tgId, 'venues.review'))) {
         throw new HttpError(403, 'current_network_only', 'Привязать можно только Wi‑Fi, к которому вы подключены сейчас. Откройте кабинет, находясь в сети заведения.');
       }
       const key = input.address ? networkKeyFromUserInput(input.address) : networkKeyFromIp(clientIp(env, req));

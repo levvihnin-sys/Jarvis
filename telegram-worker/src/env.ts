@@ -16,8 +16,10 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   WEBHOOK_SECRET: string;
   ZONE_SECRET: string;
-  /** Telegram ID администраторов модерации через запятую */
-  ADMIN_TG_IDS?: string;
+  /** username владельца сервиса (без @): его Telegram ID закрепится при первом появлении */
+  OWNER_USERNAME?: string;
+  /** или явный Telegram ID владельца */
+  OWNER_TG_ID?: string;
   /** сколько разных жалоб гостей скрывают заведение до повторной проверки */
   VENUE_REPORT_THRESHOLD?: string;
   /** только для локальных тестов: заголовок, из которого брать IP клиента */

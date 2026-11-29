@@ -2,7 +2,8 @@
 import type { Env } from './env';
 import { registry, zoneStub } from './env';
 import { json } from './http';
-import { handleModerationCallback, isAdmin, type CallbackQuery } from './moderation';
+import { ADMIN_PERMISSIONS, type TgUser } from '@ryadom/shared';
+import { accessOf, ensureOwner, envOwnerId, handleModerationCallback, type CallbackQuery } from './moderation';
 
 type InlineButton = { text: string; url?: string; web_app?: { url: string } };
 
@@ -60,7 +61,7 @@ const PRIVACY = `<b>Что мы храним</b>
 // ── Webhook ──────────────────────────────────────────────────────────────
 
 interface Update {
-  message?: { chat: { id: number; type: string }; from?: { id: number }; text?: string };
+  message?: { chat: { id: number; type: string }; from?: TgUser; text?: string };
   callback_query?: CallbackQuery;
 }
 
@@ -79,8 +80,19 @@ export async function handleWebhook(env: Env, req: Request, origin: string): Pro
   const [rawCommand, arg] = text.split(/\s+/, 2);
   const command = rawCommand?.split('@')[0]?.toLowerCase() ?? '';
   const chat = msg.chat.id;
+  if (msg.from.first_name) await ensureOwner(env, msg.from);
 
-  if (command === '/start' && arg !== 'cabinet') {
+  if (command === '/start' && arg?.startsWith('adm_')) {
+    const res = await registry(env).acceptInvite(arg.slice(4), msg.from, envOwnerId(env));
+    if (!res.ok) {
+      await sendMessage(env, chat, `⚠️ ${escapeHtml(res.reason)}`);
+    } else {
+      const list = ADMIN_PERMISSIONS.filter((p) => res.permissions.includes(p.id)).map((p) => `• ${p.label}`).join('\n');
+      await sendMessage(env, chat, `🛡 Вы назначены администратором «Рядом».\nВаши права:\n${list}`, openAppButton(`${origin}/cabinet/#/admin`, 'Открыть админку'));
+      const who = msg.from.username ? `@${escapeHtml(msg.from.username)}` : escapeHtml(msg.from.first_name);
+      await sendMessage(env, res.createdBy, `✅ ${who} принял(а) приглашение${res.label ? ` («${escapeHtml(res.label)}»)` : ''}.\nПрава:\n${list}`);
+    }
+  } else if (command === '/start' && arg !== 'cabinet') {
     await sendMessage(env, chat, WELCOME, openAppButton(origin));
   } else if (command === '/cabinet' || command === '/start') {
     await sendMessage(
@@ -96,9 +108,11 @@ export async function handleWebhook(env: Env, req: Request, origin: string): Pro
   } else if (command === '/privacy') {
     await sendMessage(env, chat, PRIVACY);
   } else if (command === '/whoami') {
-    await sendMessage(env, chat, `Ваш Telegram ID: <code>${msg.from.id}</code>`);
+    const access = await accessOf(env, msg.from.id);
+    const role = access.role === 'owner' ? '\nРоль: 👑 владелец' : access.role === 'admin' ? '\nРоль: 🛡 администратор' : '';
+    await sendMessage(env, chat, `Ваш Telegram ID: <code>${msg.from.id}</code>${role}`);
   } else if (command === '/admin') {
-    if (isAdmin(env, msg.from.id)) {
+    if ((await accessOf(env, msg.from.id)).permissions.length > 0) {
       await sendMessage(env, chat, '🛡 <b>Модерация заведений</b>', openAppButton(`${origin}/cabinet/#/admin`, 'Открыть админку'));
     } else {
       await sendMessage(env, chat, 'Команда доступна только администраторам.');

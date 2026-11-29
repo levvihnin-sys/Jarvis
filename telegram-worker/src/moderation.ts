@@ -1,16 +1,36 @@
 // Модерация заведений: администраторы получают карточку заявки в боте и подтверждают/отклоняют кнопками.
-import { REJECT_REASONS, venueCategoryLabel, type AdminVenue, type Venue, type VenueStatus } from '@ryadom/shared';
+import {
+  REJECT_REASONS,
+  venueCategoryLabel,
+  type AdminPermission,
+  type AdminVenue,
+  type TgUser,
+  type Venue,
+  type VenueStatus,
+} from '@ryadom/shared';
 import { botCall, escapeHtml, openAppButton, sendMessage } from './bot';
 import { registry, zoneStub, type Env } from './env';
 
-export function adminIds(env: Env): number[] {
-  return (env.ADMIN_TG_IDS ?? '')
-    .split(/[\s,]+/)
-    .map(Number)
-    .filter((n) => Number.isSafeInteger(n) && n > 0);
+/** OWNER_TG_ID — явный владелец (необязательно, иначе по OWNER_USERNAME) */
+export function envOwnerId(env: Env): number | undefined {
+  const n = Number(env.OWNER_TG_ID);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
-export const isAdmin = (env: Env, tgId: number | null | undefined) => tgId != null && adminIds(env).includes(tgId);
+export async function accessOf(env: Env, tgId: number | null | undefined) {
+  if (tgId == null) return { role: null, permissions: [] as AdminPermission[] };
+  return registry(env).access(tgId, envOwnerId(env));
+}
+
+export async function can(env: Env, tgId: number | null | undefined, perm: AdminPermission): Promise<boolean> {
+  return (await accessOf(env, tgId)).permissions.includes(perm);
+}
+
+/** Закрепить владельца при первом появлении человека с OWNER_USERNAME */
+export async function ensureOwner(env: Env, user: TgUser): Promise<void> {
+  if (!env.OWNER_USERNAME && !env.OWNER_TG_ID) return;
+  await registry(env).ensureOwner(user, env.OWNER_USERNAME, envOwnerId(env));
+}
 
 /** Город, страна и провайдер запроса по данным Cloudflare — для сверки с адресом заведения */
 export function geoOf(req: Request): string | null {
@@ -57,7 +77,8 @@ function card(v: AdminVenue, title: string): string {
 }
 
 export async function notifyAdmins(env: Env, origin: string, venueId: string, kind: 'new' | 'resubmit' | 'reports'): Promise<void> {
-  const ids = adminIds(env);
+  const perms: AdminPermission[] = kind === 'reports' ? ['venues.review', 'venues.suspend'] : ['venues.review'];
+  const ids = await registry(env).recipients(perms, envOwnerId(env));
   if (!ids.length) return;
   const v = await registry(env).adminVenue(venueId);
   if (!v) return;
@@ -118,7 +139,7 @@ export interface CallbackQuery {
 
 export async function handleModerationCallback(env: Env, origin: string, q: CallbackQuery): Promise<void> {
   const answer = (text: string) => botCall(env, 'answerCallbackQuery', { callback_query_id: q.id, text });
-  if (!isAdmin(env, q.from.id)) return void (await answer('Только для администраторов'));
+  if (!(await can(env, q.from.id, 'venues.review'))) return void (await answer('Нет права проверять заявки'));
   const [, action, venueId, reasonId] = (q.data ?? '').split(':');
   if (!venueId || !q.message) return void (await answer('Неизвестное действие'));
   const where = { chat_id: q.message.chat.id, message_id: q.message.message_id };

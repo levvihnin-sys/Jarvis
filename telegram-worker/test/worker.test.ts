@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { signInitData, type AuthResponse, type TgMapResponse, type Venue, type VenueStats } from '@ryadom/shared';
-import { ADMIN_TG_ID, api, BOT_TOKEN, makeUser, profile, sleep, startStand, TgClient, WEBHOOK_SECRET, type Stand } from './harness';
+import { ADMIN_TG_ID, OWNER_USERNAME, api, BOT_TOKEN, makeUser, profile, sleep, startStand, TgClient, WEBHOOK_SECRET, type Stand } from './harness';
+import type { TeamResponse } from '@ryadom/shared';
 
 let stand: Stand;
 const open: TgClient[] = [];
@@ -22,6 +23,10 @@ async function client(name: string, opts: ConstructorParameters<typeof TgClient>
 }
 
 const callsTo = (chatId: number) => stand.calls.filter((c) => c.method === 'sendMessage' && c.body.chat_id === chatId);
+
+async function owner_(name = 'Owner') {
+  return owner(name);
+}
 
 async function owner(name = 'Owner') {
   const user = makeUser(name);
@@ -46,9 +51,11 @@ const venueBody = {
 let adminAuth: Record<string, string> | null = null;
 async function adminHeaders() {
   if (adminAuth) return adminAuth;
-  const initData = await signInitData({ user: { id: ADMIN_TG_ID, first_name: 'Админ', username: 'ryadom_admin' } }, BOT_TOKEN);
+  // владелец закрепляется по OWNER_USERNAME при первом входе
+  const initData = await signInitData({ user: { id: ADMIN_TG_ID, first_name: 'Владелец', username: OWNER_USERNAME } }, BOT_TOKEN);
   const r = await api<AuthResponse>(stand, 'POST', '/api/auth/telegram', { initData });
   expect(r.body.account.isAdmin).toBe(true);
+  expect(r.body.account.role).toBe('owner');
   return (adminAuth = { authorization: `Bearer ${r.body.token}` });
 }
 
@@ -461,7 +468,93 @@ describe('moderation', () => {
     expect(String(callsTo(777).at(-1)?.body.text)).toContain('777');
     await send(777, '/admin');
     expect(String(callsTo(777).at(-1)?.body.text)).toContain('только администраторам');
+    await adminHeaders();
     await send(ADMIN_TG_ID, '/admin');
     expect(JSON.stringify(callsTo(ADMIN_TG_ID).at(-1)?.body.reply_markup)).toContain('/cabinet/#/admin');
+  });
+});
+
+describe('admin team', () => {
+  const hook = (from: { id: number; first_name: string; username?: string }, text: string) =>
+    api(stand, 'POST', '/api/tg/webhook', { message: { chat: { id: from.id, type: 'private' }, from, text } }, { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET });
+  async function login(user: { id: number; first_name: string; username?: string }) {
+    const r = await api<AuthResponse>(stand, 'POST', '/api/auth/telegram', { initData: await signInitData({ user }, BOT_TOKEN) });
+    return { account: r.body.account, auth: { authorization: `Bearer ${r.body.token}` } };
+  }
+
+  it('someone else with a different username does not become owner; owner survives a username change', async () => {
+    const impostor = await login({ id: 5555, first_name: 'Самозванец', username: 'not_the_owner' });
+    expect(impostor.account.role).toBeNull();
+    expect((await api(stand, 'GET', '/api/admin/team', undefined, impostor.auth)).status).toBe(403);
+    await adminHeaders();
+    const renamed = await login({ id: ADMIN_TG_ID, first_name: 'Владелец', username: 'new_name_2026' });
+    expect(renamed.account.role).toBe('owner');
+    // а новый человек со старым username владельцем не станет
+    const taker = await login({ id: 6666, first_name: 'Захватчик', username: OWNER_USERNAME });
+    expect(taker.account.role).toBeNull();
+  });
+
+  it('owner invites a moderator by link; permissions are enforced; owner can change and revoke them', async () => {
+    const owner = await adminHeaders();
+    const created = await api<TeamResponse>(stand, 'POST', '/api/admin/invites', { permissions: ['venues.review'], label: 'Аня, Москва' }, owner);
+    expect(created.status).toBe(201);
+    const invite = created.body.invites.at(-1)!;
+    expect(invite.link).toMatch(/^https:\/\/t\.me\/RyadomNow_bot\?start=adm_[A-Za-z0-9_-]+$/);
+
+    const mod = { id: 7001, first_name: 'Аня', username: 'anya_mod' };
+    const mark = stand.calls.length;
+    await hook(mod, `/start adm_${invite.code}`);
+    await sleep(200);
+    const after = stand.calls.slice(mark);
+    expect(after.some((c) => c.body.chat_id === mod.id && String(c.body.text).includes('назначены администратором'))).toBe(true);
+    expect(after.some((c) => c.body.chat_id === ADMIN_TG_ID && String(c.body.text).includes('принял'))).toBe(true);
+
+    // повторно ссылкой не воспользоваться
+    await hook({ id: 7002, first_name: 'Борис' }, `/start adm_${invite.code}`);
+    expect(String(callsTo(7002).at(-1)?.body.text)).toContain('уже использовано');
+
+    const m = await login(mod);
+    expect(m.account).toMatchObject({ role: 'admin', isAdmin: true, permissions: ['venues.review'] });
+
+    // модератор проверяет заявки, но не блокирует, не управляет командой и банами
+    const { auth: ownerAuth } = await owner_('TeamVenueOwner');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Кафе «Команда»' }, ownerAuth);
+    expect((await api(stand, 'POST', `/api/admin/venues/${v.body.id}/status`, { status: 'verified', note: null }, m.auth)).status).toBe(200);
+    expect((await api(stand, 'POST', `/api/admin/venues/${v.body.id}/status`, { status: 'suspended', note: 'тест' }, m.auth)).status).toBe(403);
+    expect((await api(stand, 'GET', '/api/admin/team', undefined, m.auth)).status).toBe(403);
+    expect((await api(stand, 'POST', '/api/admin/invites', { permissions: ['venues.review'] }, m.auth)).status).toBe(403);
+    expect((await api(stand, 'GET', '/api/admin/bans', undefined, m.auth)).status).toBe(403);
+
+    // модератору приходят карточки новых заявок
+    const mark2 = stand.calls.length;
+    await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Кафе «Вторая заявка»' }, ownerAuth);
+    await sleep(300);
+    expect(stand.calls.slice(mark2).some((c) => c.body.chat_id === mod.id && String(c.body.text).includes('Вторая заявка'))).toBe(true);
+
+    // владелец расширяет права → теперь можно блокировать
+    expect((await api(stand, 'PUT', `/api/admin/team/${mod.id}`, { permissions: ['venues.review', 'venues.suspend'] }, owner)).status).toBe(200);
+    expect((await api(stand, 'POST', `/api/admin/venues/${v.body.id}/status`, { status: 'suspended', note: 'тест' }, m.auth)).status).toBe(200);
+
+    // и снимает администратора
+    const team = await api<TeamResponse>(stand, 'GET', '/api/admin/team', undefined, owner);
+    expect(team.body.admins.find((a) => a.tgId === mod.id)?.label).toBe('Аня, Москва');
+    expect(team.body.owner?.tgId).toBe(ADMIN_TG_ID);
+    expect((await api(stand, 'DELETE', `/api/admin/team/${mod.id}`, undefined, owner)).status).toBe(204);
+    expect((await api(stand, 'GET', '/api/admin/venues', undefined, m.auth)).status).toBe(403);
+  });
+
+  it('a senior moderator can lift user bans', async () => {
+    const owner = await adminHeaders();
+    const created = await api<TeamResponse>(stand, 'POST', '/api/admin/invites', { permissions: ['users.bans'] }, owner);
+    const senior = { id: 7101, first_name: 'Сергей', username: 'senior_mod' };
+    await hook(senior, `/start adm_${created.body.invites.at(-1)!.code}`);
+    const s = await login(senior);
+    const bans = await api<{ bans: { tgId: number }[] }>(stand, 'GET', '/api/admin/bans', undefined, s.auth);
+    expect(bans.status).toBe(200);
+    const banned = bans.body.bans[0];
+    expect(banned).toBeDefined(); // забаненный в тесте «reports … ban the account»
+    expect((await api(stand, 'DELETE', `/api/admin/bans/${banned!.tgId}`, undefined, s.auth)).status).toBe(204);
+    const after = await api<{ bans: { tgId: number }[] }>(stand, 'GET', '/api/admin/bans', undefined, s.auth);
+    expect(after.body.bans.some((b) => b.tgId === banned!.tgId)).toBe(false);
   });
 });

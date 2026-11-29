@@ -10,6 +10,7 @@ import { signInitData, type TgProfile, type TgServerMessage, type TgUser } from 
 export const BOT_TOKEN = '777000:TEST-token-for-local-tests';
 export const WEBHOOK_SECRET = 'test-webhook-secret';
 export const ADMIN_TG_ID = 4242;
+export const OWNER_USERNAME = 'ryadom_owner';
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 export interface TelegramCall {
@@ -52,7 +53,7 @@ export async function startStand(): Promise<Stand> {
     TELEGRAM_API: `http://127.0.0.1:${tgPort}`,
     REPORT_THRESHOLD: '2',
     VENUE_REPORT_THRESHOLD: '2',
-    ADMIN_TG_IDS: String(ADMIN_TG_ID),
+    OWNER_USERNAME,
   };
   const args = ['wrangler', 'dev', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', persist, '--log-level', 'warn'];
   for (const [k, v] of Object.entries(vars)) args.push('--var', `${k}:${v}`);
