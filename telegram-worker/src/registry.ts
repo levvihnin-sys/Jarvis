@@ -10,6 +10,7 @@ import {
   type AdminPermission,
   type AdminVenue,
   type BBox,
+  distanceMeters,
   type EventInput,
   type InterestId,
   type PublicVenue,
@@ -421,6 +422,23 @@ export class RegistryDO extends DurableObject<Env> {
       networkKey,
     );
     return r ? (r.id as string) : null;
+  }
+
+  /** Ближайшее подтверждённое заведение не дальше maxM метров */
+  nearestVenue(lat: number, lon: number, maxM: number): string | null {
+    const dLat = maxM / 111_320;
+    const dLon = maxM / (111_320 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)));
+    const rows = this.all(
+      `SELECT id, lat, lon FROM venues WHERE published = 1 AND status = 'verified' AND lat IS NOT NULL
+       AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?`,
+      lat - dLat, lat + dLat, lon - dLon, lon + dLon,
+    );
+    let best: { id: string; d: number } | null = null;
+    for (const r of rows) {
+      const d = distanceMeters({ lat, lon }, { lat: r.lat as number, lon: r.lon as number });
+      if (d <= maxM && (!best || d < best.d)) best = { id: r.id as string, d };
+    }
+    return best?.id ?? null;
   }
 
   publicVenue(venueId: string): PublicVenue | null {

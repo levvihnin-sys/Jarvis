@@ -558,3 +558,50 @@ describe('admin team', () => {
     expect(after.body.bans.some((b) => b.tgId === banned!.tgId)).toBe(false);
   });
 });
+
+describe('VPN and geolocation fallback', () => {
+  const VPN = 'DigitalOcean, LLC';
+
+  it('VPN users without location are isolated: a VPN exit is shared by strangers', async () => {
+    const a = await client('VpnA', { ip: '159.89.1.1', asorg: VPN });
+    const wa = await a.hello(profile('VPN А'));
+    expect(wa.zone.vpnSuspected).toBe(true);
+    const b = await client('VpnB', { ip: '159.89.1.1', asorg: VPN });
+    expect((await b.hello(profile('VPN Б'))).peers).toEqual([]);
+  });
+
+  it('with location, VPN users within 150 m see each other; farther away they do not', async () => {
+    const a = await client('GeoA', { ip: '159.89.2.1', asorg: VPN, loc: '59.93428,30.33510' });
+    const wa = await a.hello(profile('Гео А'));
+    expect(wa.zone).toMatchObject({ kind: 'geo', via: 'geo', radiusM: 150, vpnSuspected: true });
+    // другой VPN-сервер, ~60 м
+    const b = await client('GeoB', { ip: '185.12.9.9', asorg: 'M247 Europe SRL', loc: '59.93470,30.33560' });
+    const seen = a.next('peer');
+    expect((await b.hello(profile('Гео Б'))).peers.map((p) => p.profile.nickname)).toEqual(['Гео А']);
+    expect((await seen).peer.via).toBe('geo');
+    // в той же ячейке, но ~400 м — не виден
+    const far = await client('GeoFar', { ip: '185.12.9.10', asorg: VPN, loc: '59.93600,30.34200' });
+    const wf = await far.hello(profile('Далеко'));
+    expect(wf.peers.map((p) => p.profile.nickname)).not.toContain('Гео А');
+  });
+
+  it('near a verified venue a VPN user joins the venue zone together with its Wi‑Fi guests', async () => {
+    const { auth } = await owner('GeoVenueOwner');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Кафе «Рядом с VPN»', lat: 55.7000, lon: 37.5000 }, auth);
+    await approve(v.body.id);
+    await api(stand, 'POST', `/api/cabinet/venues/${v.body.id}/networks`, { ssid: null, address: null }, { ...auth, 'x-test-ip': '203.0.113.80' });
+    const wifi = await client('WifiNoVpn', { ip: '203.0.113.80' });
+    await wifi.hello(profile('По Wi‑Fi'));
+    const vpn = await client('VpnNearVenue', { ip: '159.89.3.1', asorg: VPN, loc: '55.70030,37.50040' });
+    const w = await vpn.hello(profile('С VPN'));
+    expect(w.zone).toMatchObject({ kind: 'venue', via: 'geo', vpnSuspected: true });
+    expect(w.zone.venue?.id).toBe(v.body.id);
+    expect(w.peers.map((p) => p.profile.nickname)).toEqual(['По Wi‑Fi']);
+  });
+
+  it('without VPN the location is not used — the Wi‑Fi network decides', async () => {
+    const a = await client('PlainA', { ip: '203.0.113.90', loc: '59.93428,30.33510' });
+    const wa = await a.hello(profile('Обычный'));
+    expect(wa.zone).toMatchObject({ kind: 'network', via: 'network', vpnSuspected: false });
+  });
+});

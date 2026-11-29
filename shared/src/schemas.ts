@@ -80,6 +80,8 @@ export const netInfoSchema = z.object({
   type: netTypeSchema,
   /** hashSsid(SSID) или null, если ОС не отдала SSID (веб, нет разрешения) */
   ssidHash: ssidHashSchema.nullable(),
+  /** hashAccessPoint(BSSID) — совпадает у телефонов у одного роутера, даже с VPN */
+  apHash: ssidHashSchema.nullable().optional(),
 });
 export type NetInfo = z.infer<typeof netInfoSchema>;
 

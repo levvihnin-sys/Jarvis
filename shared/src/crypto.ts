@@ -132,6 +132,23 @@ export function hashSsid(ssid: string): string {
   return toHex(nacl.hash(utf8Encode(SSID_CONTEXT + ssid)).subarray(0, 16));
 }
 
+/** Нормализует BSSID точки доступа. null — недоступен (нет разрешения, не Wi‑Fi). */
+export function normalizeBssid(raw: string | null | undefined): string | null {
+  const s = (raw ?? '').trim().toLowerCase().replace(/-/g, ':');
+  if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(s)) return null;
+  if (s === '02:00:00:00:00:00' || s === '00:00:00:00:00:00' || s === 'ff:ff:ff:ff:ff:ff') return null;
+  return s;
+}
+
+/**
+ * Хэш точки доступа по первым 5 байтам BSSID: радиомодули 2,4 и 5 ГГц одного роутера отличаются
+ * только последним байтом. VPN на BSSID не влияет — так телефоны у одного роутера находят друг друга.
+ */
+export function hashAccessPoint(bssid: string): string {
+  const prefix = bssid.split(':').slice(0, 5).join(':');
+  return toHex(nacl.hash(utf8Encode('ryadom/ap/v1|' + prefix)).subarray(0, 16));
+}
+
 /**
  * Код безопасности пары собеседников: совпадает у обоих, если сервер не подменил ключи.
  * Можно сверить при встрече.

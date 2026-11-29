@@ -17,6 +17,14 @@ import { toHex, utf8Encode } from './encoding';
 export const TG_PROTOCOL_VERSION = 1;
 export const TG_WS_PATH = '/api/tg/ws';
 
+/**
+ * Параметры подключения (query string):
+ *   initData — подписанные данные Telegram;
+ *   net=wifi|cellular|unknown;
+ *   qr=<id заведения> — из QR / start_param;
+ *   loc=<lat>,<lon> — необязательно, огрублено до GEO_POINT_GRID_M на устройстве (запасной способ при VPN).
+ */
+
 export const CHECKIN_OPTIONS = [
   { minutes: 0, label: 'Пока открыто' },
   { minutes: 30, label: '30 минут' },
@@ -69,17 +77,22 @@ export const tgClientMessageSchema = z.discriminatedUnion('t', [
 ]);
 export type TgClientMessage = z.infer<typeof tgClientMessageSchema>;
 
-/** Как человек попал в зону */
-export type TgVia = 'network' | 'qr';
+/** Как человек попал в зону: по адресу Wi‑Fi сети, по QR заведения или по геолокации */
+export type TgVia = 'network' | 'qr' | 'geo';
 
 export interface TgZone {
   /** непрозрачный идентификатор зоны */
   id: string;
-  kind: 'network' | 'venue';
+  /** geo — «рядом с вами» по геолокации (видны люди в радиусе radiusM) */
+  kind: 'network' | 'venue' | 'geo';
   via: TgVia;
   /** тип подключения, который сообщил клиент */
   netType: 'wifi' | 'cellular' | 'unknown';
   venue: PublicVenue | null;
+  /** адрес выглядит как VPN или хостинг: по Wi‑Fi сети людей рядом не найти */
+  vpnSuspected: boolean;
+  /** радиус для зоны по геолокации, м */
+  radiusM: number | null;
 }
 
 export interface TgPeer {

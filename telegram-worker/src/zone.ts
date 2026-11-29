@@ -3,7 +3,10 @@
 // WebSocket'ы в режиме гибернации: простой зоны не тарифицируется.
 import { DurableObject } from 'cloudflare:workers';
 import {
+  GEO_RADIUS_M,
+  distanceMeters,
   tgClientMessageSchema,
+  type LatLon,
   type InterestId,
   type TgClientMessage,
   type TgMatch,
@@ -23,6 +26,8 @@ export interface SessionInfo {
   key: string;
   zone: Omit<TgZone, 'venue'> & { venueId: string | null };
   origin: string;
+  /** точка 50 м — только в зонах «рядом по геолокации» */
+  point: LatLon | null;
 }
 
 interface Presence {
@@ -39,6 +44,8 @@ interface Presence {
   likes: string[];
   matches: TgMatch[];
   waves: Record<string, number>;
+  /** в зонах «рядом»: видны только люди ближе GEO_RADIUS_M */
+  point?: LatLon | null;
 }
 
 interface Attachment {
@@ -46,6 +53,8 @@ interface Attachment {
   tg: SessionInfo['tg'];
   via: TgVia;
   netType: TgZone['netType'];
+  vpn?: boolean;
+  point?: LatLon | null;
   joined: boolean;
   replaced?: boolean;
 }
@@ -85,7 +94,15 @@ export class ZoneDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server, [s.pid]);
-    server.serializeAttachment({ pid: s.pid, tg: s.tg, via: s.zone.via, netType: s.zone.netType, joined: false } satisfies Attachment);
+    server.serializeAttachment({
+      pid: s.pid,
+      tg: s.tg,
+      via: s.zone.via,
+      netType: s.zone.netType,
+      vpn: s.zone.vpnSuspected,
+      point: s.point,
+      joined: false,
+    } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -161,6 +178,7 @@ export class ZoneDO extends DurableObject<Env> {
           likes: prev?.likes ?? [],
           matches: prev?.matches ?? [],
           waves: prev?.waves ?? {},
+          point: att.point ?? null,
         };
         await this.putP(p);
         ws.serializeAttachment({ ...att, joined: true });
@@ -371,9 +389,10 @@ export class ZoneDO extends DurableObject<Env> {
   }
 
   private visible(a: Presence, b: Presence, _all: Map<string, Presence>): boolean {
-    return (
-      a.pid !== b.pid && !a.blocked.includes(b.pid) && !b.blocked.includes(a.pid) && this.present(a) && this.present(b)
-    );
+    if (a.pid === b.pid || a.blocked.includes(b.pid) || b.blocked.includes(a.pid)) return false;
+    // зона «рядом»: ячейка большая, а видны только те, кто действительно близко
+    if (a.point && b.point && distanceMeters(a.point, b.point) > GEO_RADIUS_M) return false;
+    return this.present(a) && this.present(b);
   }
 
   /**
@@ -468,7 +487,15 @@ export class ZoneDO extends DurableObject<Env> {
 
   /** Зона общая, а способ входа (QR или сеть) и тип подключения — у каждого свои */
   private zoneFor(meta: Meta, att: Attachment, venue: TgZone['venue']): TgZone {
-    return { id: meta.zone.id, kind: meta.zone.kind, via: att.via, netType: att.netType, venue };
+    return {
+      id: meta.zone.id,
+      kind: meta.zone.kind,
+      via: att.via,
+      netType: att.netType,
+      venue,
+      vpnSuspected: att.vpn ?? false,
+      radiusM: meta.zone.kind === 'geo' ? GEO_RADIUS_M : null,
+    };
   }
 
   private async venueName(meta: Meta): Promise<string | null> {

@@ -190,7 +190,12 @@ async function connectZone(req: Request, url: URL, env: Env, origin: string): Pr
   const qrParam = url.searchParams.get('qr');
   const qr = qrParam && VENUE_ID_RE.test(qrParam) ? qrParam : venueIdFromStartParam(init.startParam);
   const pid = await pidFor(env, init.user.id);
-  const assignment = await assignZone(env, req, pid, net, qr);
+  const locParam = /^(-?\d{1,2}(?:\.\d{1,7})?),(-?\d{1,3}(?:\.\d{1,7})?)$/.exec(url.searchParams.get('loc') ?? '');
+  const loc =
+    locParam && Math.abs(Number(locParam[1])) <= 90 && Math.abs(Number(locParam[2])) <= 180
+      ? { lat: Number(locParam[1]), lon: Number(locParam[2]) }
+      : null;
+  const assignment = await assignZone(env, req, pid, net, qr, loc);
   if (assignment === 'unknown_venue') return reject('unknown_venue', 4404, 'Заведение из QR-кода не найдено или ещё не прошло проверку');
 
   // если человек был отмечен в другой зоне — снимаем ту отметку
@@ -203,6 +208,7 @@ async function connectZone(req: Request, url: URL, env: Env, origin: string): Pr
     key: assignment.key,
     zone: assignment.zone,
     origin,
+    point: assignment.point,
   };
   return zoneStub(env, assignment.key).fetch(
     new Request(url.toString(), { headers: { upgrade: 'websocket', 'x-ry-session': JSON.stringify(session) } }),

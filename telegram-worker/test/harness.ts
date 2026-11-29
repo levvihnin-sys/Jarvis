@@ -110,6 +110,10 @@ export interface ClientOpts {
   qr?: string;
   initData?: string;
   startParam?: string;
+  /** широта,долгота (запасной способ при VPN) */
+  loc?: string;
+  /** провайдер, как его видит Cloudflare (VPN — хостинг) */
+  asorg?: string;
 }
 
 /** Клиент Mini App: подключение, сообщения, ожидание событий. */
@@ -133,7 +137,10 @@ export class TgClient {
     const initData = this.opts.initData ?? (await signInitData({ user: this.user, start_param: this.opts.startParam }, BOT_TOKEN));
     const q = new URLSearchParams({ initData, net: this.opts.net ?? 'wifi' });
     if (this.opts.qr) q.set('qr', this.opts.qr);
-    this.ws = new WebSocket(`${this.stand.url.replace('http', 'ws')}/api/tg/ws?${q}`, { headers: { 'x-test-ip': this.opts.ip } });
+    if (this.opts.loc) q.set('loc', this.opts.loc);
+    const headers: Record<string, string> = { 'x-test-ip': this.opts.ip };
+    if (this.opts.asorg) headers['x-test-asorg'] = this.opts.asorg;
+    this.ws = new WebSocket(`${this.stand.url.replace('http', 'ws')}/api/tg/ws?${q}`, { headers });
     this.ws.on('message', (d) => {
       const m = JSON.parse(String(d)) as TgServerMessage;
       this.messages.push(m);

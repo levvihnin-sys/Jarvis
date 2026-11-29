@@ -195,3 +195,15 @@ describe('venue moderation inputs', () => {
     expect(venueInputSchema.safeParse(base).success).toBe(true); // Node-сервер: без реквизитов
   });
 });
+
+describe('nearby helpers', () => {
+  it('access point hash ignores the last BSSID byte (2.4/5 GHz radios) and VPN-independent', async () => {
+    const { normalizeBssid, hashAccessPoint, coarsenMeters } = await import('../src');
+    expect(normalizeBssid('02:00:00:00:00:00')).toBeNull();
+    expect(normalizeBssid('AA-BB-CC-DD-EE-01')).toBe('aa:bb:cc:dd:ee:01');
+    expect(hashAccessPoint('aa:bb:cc:dd:ee:01')).toBe(hashAccessPoint('aa:bb:cc:dd:ee:05'));
+    expect(hashAccessPoint('aa:bb:cc:dd:ee:01')).not.toBe(hashAccessPoint('aa:bb:cc:dd:ef:01'));
+    const c = coarsenMeters(55.75124, 37.61842, 50);
+    expect(coarsenMeters(c.lat, c.lon, 50)).toEqual(c);
+  });
+});
