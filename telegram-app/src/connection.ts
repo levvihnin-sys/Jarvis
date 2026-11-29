@@ -1,6 +1,9 @@
 // WebSocket-клиент зоны: hello → welcome, переподключение, ping, состояние для UI.
 import {
+  GEO_POINT_GRID_M,
   TG_WS_PATH,
+  coarsenMeters,
+  type LatLon,
   type TgClientMessage,
   type TgMatch,
   type TgMe,
@@ -8,6 +11,7 @@ import {
   type TgServerMessage,
   type TgZone,
 } from '@ryadom/shared';
+import { getDeviceLocation, type LocationResult } from './location';
 import { session } from './storage';
 import { createStore } from './store';
 
@@ -28,6 +32,13 @@ export type ConnStatus =
   | 'stopped'
   /** человек нажал «Уйти» */
   | 'left';
+
+/**
+ * Поиск по геолокации (настройка «Искать людей рядом по геолокации»):
+ * off — выключен; locating — определяем; ok — координаты ушли на сервер;
+ * denied / unavailable — подключились без координат.
+ */
+export type GeoState = 'off' | 'locating' | 'ok' | 'denied' | 'unavailable';
 
 export interface Wave {
   from: string;
@@ -50,6 +61,9 @@ export interface ConnState {
   waves: Wave[];
   qr: string | null;
   net: NetType;
+  geo: GeoState;
+  /** Telegram умеет открыть настройки доступа к геопозиции */
+  geoCanOpenSettings: boolean;
 }
 
 export type ConnEvent =
@@ -78,12 +92,18 @@ export interface ConnConfig {
   socketFactory: SocketFactory;
   /** Текущий hello из анкеты и настроек на устройстве. */
   hello: () => Extract<TgClientMessage, { t: 'hello' }> | null;
+  /** Включена ли настройка «Искать людей рядом по геолокации». */
+  geoEnabled: () => boolean;
 }
 
 const OPEN = 1;
 const PING_MS = 25_000;
 const SILENCE_MS = 70_000;
 const MAX_BACKOFF_MS = 30_000;
+/** сколько ждать геопозицию перед подключением */
+const GEO_WAIT_MS = 5000;
+/** огрублённую точку переиспользуем при переподключениях */
+const GEO_CACHE_MS = 2 * 60_000;
 
 /** Коды закрытия от Worker'а (см. docs/TELEGRAM.md). */
 export const CLOSE_REASONS: Record<number, string> = {
@@ -106,6 +126,8 @@ export const conn = createStore<ConnState>({
   waves: [],
   qr: null,
   net: 'unknown',
+  geo: 'off',
+  geoCanOpenSettings: false,
 });
 
 const listeners = new Set<(e: ConnEvent) => void>();
@@ -142,6 +164,11 @@ let lastMessageAt = 0;
 let netOverride: NetType | null = null;
 let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 let leaving = false;
+/** последняя огрублённая точка (точные координаты не храним) */
+let lastLoc: (LatLon & { at: number }) | null = null;
+let locJob: Promise<LocationResult> | null = null;
+/** с какой точкой открыт текущий сокет */
+let socketLoc: LatLon | null = null;
 
 const WIFI_ANSWER_KEY = 'ios-wifi';
 
@@ -150,15 +177,47 @@ export function configure(c: ConnConfig): void {
   conn.set({ qr: c.qr, net: detectNet() });
 }
 
-function wsUrl(net: NetType): string {
+function wsUrl(net: NetType, loc: LatLon | null): string {
   const u = new URL(TG_WS_PATH, window.location.href);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   u.searchParams.set('initData', cfg?.initData ?? '');
   u.searchParams.set('net', net);
   const qr = conn.get().qr;
   if (qr) u.searchParams.set('qr', qr);
+  if (loc) u.searchParams.set('loc', `${loc.lat.toFixed(6)},${loc.lon.toFixed(6)}`);
   return u.toString();
 }
+
+// ── Геопозиция для поиска рядом ─────────────────────────────────────────────
+
+/** Один запрос геопозиции за раз; на устройстве сразу огрубляем до GEO_POINT_GRID_M. */
+function requestLocation(): Promise<LocationResult> {
+  locJob ??= getDeviceLocation()
+    .catch((): LocationResult => ({ ok: false, reason: 'unavailable', canOpenSettings: false }))
+    .then((r) => {
+      locJob = null;
+      if (r.ok) {
+        const c = coarsenMeters(r.lat, r.lon, GEO_POINT_GRID_M);
+        lastLoc = { ...c, at: Date.now() };
+      }
+      return r;
+    });
+  return locJob;
+}
+
+function freshLoc(): LatLon | null {
+  return lastLoc && Date.now() - lastLoc.at < GEO_CACHE_MS ? { lat: lastLoc.lat, lon: lastLoc.lon } : null;
+}
+
+function applyGeo(r: LocationResult): void {
+  conn.set(
+    r.ok
+      ? { geo: 'ok', geoCanOpenSettings: false }
+      : { geo: r.reason === 'denied' ? 'denied' : 'unavailable', geoCanOpenSettings: r.canOpenSettings },
+  );
+}
+
+const isActive = (st: ConnStatus) => st === 'online' || st === 'connecting' || st === 'retrying';
 
 function clearTimers(): void {
   if (retryTimer) clearTimeout(retryTimer);
@@ -201,10 +260,13 @@ export function start(): void {
       return;
     }
     if (answer === 'no') {
-      conn.set({ status: 'no_wifi' });
-      return;
-    }
-    netOverride = 'wifi';
+      // без Wi‑Fi места остаётся геолокация (сервер учтёт её только в мобильной сети)
+      if (!cfg.geoEnabled()) {
+        conn.set({ status: 'no_wifi' });
+        return;
+      }
+      netOverride = 'cellular';
+    } else netOverride = 'wifi';
   }
   attempt = 0;
   connect();
@@ -213,8 +275,8 @@ export function start(): void {
 /** Ответ на вопрос «Вы подключены к Wi‑Fi этого места?» */
 export function answerWifi(yes: boolean): void {
   session.set(WIFI_ANSWER_KEY, yes ? 'yes' : 'no');
-  if (yes) {
-    netOverride = 'wifi';
+  if (yes || cfg?.geoEnabled()) {
+    netOverride = yes ? 'wifi' : 'cellular';
     attempt = 0;
     connect();
   } else {
@@ -238,14 +300,55 @@ function connect(): void {
   const net = currentNet();
   conn.set({ status: 'connecting', net, reason: null, stopCode: null, retryAt: null });
   const gen = generation;
+  if (!cfg.geoEnabled()) {
+    conn.set({ geo: 'off', geoCanOpenSettings: false });
+    openSocket(gen, net, null);
+    return;
+  }
+  const cached = freshLoc();
+  if (cached) {
+    conn.set({ geo: 'ok', geoCanOpenSettings: false });
+    openSocket(gen, net, cached);
+    return;
+  }
+  // сначала геопозиция (не дольше GEO_WAIT_MS), потом сокет
+  conn.set({ geo: 'locating', geoCanOpenSettings: false });
+  const job = requestLocation();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), GEO_WAIT_MS);
+  });
+  void Promise.race([job, timeout]).then((r) => {
+    clearTimeout(timer);
+    if (gen !== generation) return;
+    if (r) {
+      applyGeo(r);
+      openSocket(gen, net, r.ok ? freshLoc() : null);
+      return;
+    }
+    // не дождались (например, человек ещё не ответил на запрос доступа) — подключаемся без координат,
+    // а когда геопозиция придёт, переподключимся с ней
+    conn.set({ geo: 'unavailable', geoCanOpenSettings: false });
+    openSocket(gen, net, null);
+    void job.then((late) => {
+      if (!cfg?.geoEnabled()) return;
+      applyGeo(late);
+      if (late.ok && !socketLoc && isActive(conn.get().status)) reconnect();
+    });
+  });
+}
+
+function openSocket(gen: number, net: NetType, loc: LatLon | null): void {
+  if (!cfg) return;
   let s: SocketLike;
   try {
-    s = cfg.socketFactory(wsUrl(net));
+    s = cfg.socketFactory(wsUrl(net, loc));
   } catch {
     scheduleRetry();
     return;
   }
   socket = s;
+  socketLoc = loc;
   s.onopen = () => {
     if (gen !== generation) return;
     lastMessageAt = Date.now();
@@ -452,12 +555,58 @@ export function rejoin(): void {
   start();
 }
 
+/** Подключиться к заведению из отсканированного QR. */
+export function joinByQr(venueId: string): void {
+  if (!cfg) return;
+  conn.set({ qr: venueId, stopCode: null, reason: null });
+  attempt = 0;
+  connect();
+}
+
+/** Настройку «Искать по геолокации» включили или выключили — переподключаемся. */
+export function geoChanged(): void {
+  if (!cfg) return;
+  const on = cfg.geoEnabled();
+  if (!on) {
+    lastLoc = null;
+    conn.set({ geo: 'off', geoCanOpenSettings: false });
+  }
+  const st = conn.get().status;
+  if (on && st === 'no_wifi') {
+    // iOS, ответ «Нет Wi‑Fi»: ищем по геолокации как в мобильной сети
+    netOverride = 'cellular';
+    attempt = 0;
+    connect();
+  } else if (!on && netOverride === 'cellular' && isActive(st) && !conn.get().qr) {
+    netOverride = null;
+    clearTimers();
+    dropSocket();
+    conn.set({ status: 'no_wifi', zone: null, peers: {}, me: null, retryAt: null });
+  } else if (isActive(st)) {
+    attempt = 0;
+    connect();
+  }
+}
+
 /** Полная остановка (удаление данных). */
 export function shutdown(): void {
   clearTimers();
   dropSocket();
   netOverride = null;
-  conn.set({ status: 'idle', zone: null, peers: {}, me: null, waves: [], you: null, reason: null, stopCode: null });
+  lastLoc = null;
+  socketLoc = null;
+  conn.set({
+    status: 'idle',
+    zone: null,
+    peers: {},
+    me: null,
+    waves: [],
+    you: null,
+    reason: null,
+    stopCode: null,
+    geo: 'off',
+    geoCanOpenSettings: false,
+  });
 }
 
 export function like(pid: string, on: boolean): boolean {
@@ -494,7 +643,10 @@ export function bindEnvironment(): void {
   if (envBound) return;
   envBound = true;
   const wake = () => {
-    if (conn.get().status === 'retrying') reconnect();
+    const s = conn.get();
+    if (s.status === 'retrying') reconnect();
+    // вернулись из настроек, где, возможно, разрешили геопозицию
+    else if (s.status === 'online' && s.geo === 'denied' && s.zone?.kind === 'network' && cfg?.geoEnabled()) reconnect();
   };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') wake();

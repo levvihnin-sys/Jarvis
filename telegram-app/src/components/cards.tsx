@@ -1,18 +1,21 @@
 import { useState, type ReactNode } from 'react';
 import {
   CHECKIN_OPTIONS,
+  GEO_RADIUS_M,
   VENUE_CATEGORIES,
   venueCategoryLabel,
   type InterestId,
   type TgMatch,
   type TgMe,
   type TgPeer,
+  type TgZone,
   type VenueEvent,
 } from '@ryadom/shared';
-import { reconnect, rejoin, answerWifi, leave, send, type ConnState } from '../connection';
+import { reconnect, rejoin, answerWifi, leave, send, type ConnState, type GeoState } from '../connection';
 import { clock, duration, eventTime, interestLabel, people, useNow } from '../format';
-import { setTab, toast } from '../state';
-import { haptics, openTelegramLink, tg } from '../telegram';
+import { openLocationSettings } from '../location';
+import { enableGeoSearch, scanVenueQr, setTab, toast } from '../state';
+import { canScanQr, haptics, openTelegramLink, tg } from '../telegram';
 import { Avatar, Button, Chip } from './ui';
 
 export function categoryEmoji(id: string): string {
@@ -32,7 +35,10 @@ export function ZoneHeader({ state, count, onVenue }: { state: ConnState; count:
   let badge: string | null = null;
   let footer: string | null = null;
 
-  if (status === 'retrying') {
+  if (status === 'connecting' && state.geo === 'locating') {
+    emoji = '📍';
+    subtitle = 'Определяем геопозицию…';
+  } else if (status === 'retrying') {
     emoji = '⚠️';
     title = 'Нет связи';
     const sec = state.retryAt ? Math.max(0, Math.ceil((state.retryAt - now) / 1000)) : 0;
@@ -85,10 +91,19 @@ export function ZoneHeader({ state, count, onVenue }: { state: ConnState; count:
       );
     }
   } else if (status === 'online' && zone) {
-    if (zone.netType === 'cellular' && !zone.venue) {
+    if (zone.kind === 'network' && zone.vpnSuspected) {
+      emoji = '🛡️';
+      title = 'Вас пока никто не видит';
+      subtitle = 'Через VPN не понять, в какой вы Wi‑Fi сети';
+    } else if (zone.kind === 'network' && zone.netType === 'cellular') {
       emoji = '📱';
       title = 'Мобильный интернет';
       subtitle = 'Подключитесь к Wi‑Fi или отсканируйте QR заведения — и увидите людей рядом.';
+    } else if (zone.kind === 'geo') {
+      emoji = '📍';
+      title = 'Рядом с вами';
+      subtitle = `Люди в радиусе ~${zone.radiusM ?? GEO_RADIUS_M} м · по геолокации`;
+      footer = count === 0 ? 'Пока никого рядом' : `Рядом: ${people(count)}`;
     } else if (zone.venue) {
       emoji = categoryEmoji(zone.venue.category);
       title = zone.venue.name;
@@ -102,6 +117,7 @@ export function ZoneHeader({ state, count, onVenue }: { state: ConnState; count:
       footer = count === 0 ? 'Пока никого рядом' : `Рядом: ${people(count)}`;
     }
     if (zone.via === 'qr') badge = 'по QR';
+    else if (zone.via === 'geo' && zone.kind === 'venue') badge = 'по геолокации';
   }
 
   const body = (
@@ -137,6 +153,126 @@ export function ZoneHeader({ state, count, onVenue }: { state: ConnState; count:
         body
       )}
       {action ? <div className="zone-action">{action}</div> : null}
+    </section>
+  );
+}
+
+// ── Если по Wi‑Fi не найти: VPN, мобильная сеть ──────────────────────────────
+
+function QrButton({ kind = 'primary' }: { kind?: 'primary' | 'secondary' }) {
+  return (
+    <Button kind={kind} size="small" block onClick={() => void scanVenueQr()}>
+      📷 Сканировать QR заведения
+    </Button>
+  );
+}
+
+function GeoButton({ kind = 'secondary' }: { kind?: 'primary' | 'secondary' }) {
+  return (
+    <Button kind={kind} size="small" block onClick={() => void enableGeoSearch()}>
+      📍 Искать по геолокации
+    </Button>
+  );
+}
+
+/** Настройка «по геолокации» включена, а зона всё ещё не «рядом» — объясняем почему. */
+export function GeoNote({ geo, canOpenSettings }: { geo: GeoState; canOpenSettings: boolean }) {
+  if (geo === 'off') return null;
+  if (geo === 'locating') return <div className="note help-note">📍 Определяем геопозицию…</div>;
+  const denied = geo === 'denied';
+  return (
+    <div className="note help-note">
+      <div>
+        {denied
+          ? 'Поиск по геолокации включён, но нет доступа к геопозиции. Разрешите его Telegram — и найдём людей рядом.'
+          : geo === 'ok'
+            ? 'Поиск по геолокации включён, но найти вас по ней не получилось.'
+            : 'Поиск по геолокации включён, но геопозицию получить не удалось.'}
+      </div>
+      {denied && canOpenSettings ? (
+        <Button kind="secondary" size="small" onClick={openLocationSettings}>
+          Открыть настройки
+        </Button>
+      ) : (
+        <Button kind="secondary" size="small" onClick={reconnect}>
+          Попробовать снова
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Подсказка на «Здесь», когда сервер считает, что включён VPN. */
+export function VpnHint({ zone, geoOn, geo, geoCanOpenSettings }: { zone: TgZone; geoOn: boolean; geo: GeoState; geoCanOpenSettings: boolean }) {
+  const qr = canScanQr();
+  if (zone.kind === 'geo') {
+    // уже нашли людей по геолокации — QR даст зону заведения
+    if (!qr) return null;
+    return (
+      <section className="card help-card">
+        <div className="help-row">
+          <span className="help-emoji" aria-hidden>
+            🛡️
+          </span>
+          <p className="help-text">
+            Включён VPN, поэтому ищем по геолокации. Есть QR-код «Рядом» на столике? Отсканируйте — попадёте в зону заведения.
+          </p>
+        </div>
+        <QrButton kind="secondary" />
+      </section>
+    );
+  }
+  const offerGeo = !geoOn;
+  const hasActions = qr || offerGeo;
+  return (
+    <section className="card help-card help-warning" aria-label="Включён VPN">
+      <div className="help-row">
+        <span className="help-emoji" aria-hidden>
+          🛡️
+        </span>
+        <p className="help-text">
+          <b>Похоже, включён VPN</b> — по Wi‑Fi вас не найти. Отключите VPN и откройте приложение заново{hasActions ? ' или:' : '.'}
+        </p>
+      </div>
+      {hasActions ? (
+        <div className="help-actions">
+          {qr ? <QrButton /> : null}
+          {offerGeo ? <GeoButton kind={qr ? 'secondary' : 'primary'} /> : null}
+        </div>
+      ) : null}
+      {geoOn ? <GeoNote geo={geo} canOpenSettings={geoCanOpenSettings} /> : null}
+    </section>
+  );
+}
+
+/** Кнопки для мобильной сети / iOS без Wi‑Fi: QR и геолокация. */
+export function FallbackActions({ geoOn, geo, geoCanOpenSettings }: { geoOn: boolean; geo: GeoState; geoCanOpenSettings: boolean }) {
+  const qr = canScanQr();
+  if (!qr && geoOn && geo === 'off') return null;
+  return (
+    <div className="help-actions help-actions-narrow">
+      {qr ? <QrButton /> : null}
+      {!geoOn ? <GeoButton kind={qr ? 'secondary' : 'primary'} /> : <GeoNote geo={geo} canOpenSettings={geoCanOpenSettings} />}
+    </div>
+  );
+}
+
+/** «Никого?» — мягкая подсказка в сети без заведения, если долго пусто. */
+export function LonelyHint() {
+  const qr = canScanQr();
+  return (
+    <section className="card help-card">
+      <div className="help-row">
+        <span className="help-emoji" aria-hidden>
+          🤔
+        </span>
+        <p className="help-text">
+          {qr
+            ? 'Никого? Проверьте, что вы в Wi‑Fi заведения и VPN выключен — или отсканируйте QR на столике.'
+            : 'Никого? Проверьте, что вы в Wi‑Fi заведения и VPN выключен.'}
+        </p>
+      </div>
+      {qr ? <QrButton kind="secondary" /> : null}
     </section>
   );
 }
@@ -273,7 +409,7 @@ export function PeerCard({
       <div className="peer-body">
         <div className="peer-head">
           <span className="peer-name">{p.nickname}</span>
-          {peer.via === 'qr' ? <span className="badge">по QR</span> : null}
+          {peer.via === 'qr' ? <span className="badge">по QR</span> : peer.via === 'geo' ? <span className="badge">рядом по гео</span> : null}
           <span className="peer-flags">
             {wavedAtMe ? <span title="Помахал(а) вам">👋</span> : null}
             {matched ? <span title="Взаимно">💫</span> : liked ? <span title="Вы хотите познакомиться">💜</span> : null}

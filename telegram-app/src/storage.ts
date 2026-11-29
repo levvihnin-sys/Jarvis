@@ -100,6 +100,8 @@ export interface Settings {
   /** показывать фото из Telegram в анкете */
   showTgPhoto: boolean;
   mapPrecision: Precision;
+  /** искать людей рядом по геолокации, если включён VPN или нет Wi‑Fi */
+  geoNearby: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -107,6 +109,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notify: true,
   showTgPhoto: false,
   mapPrecision: 'area',
+  geoNearby: false,
 };
 
 export interface BlockedPeer {
@@ -132,6 +135,7 @@ function parseSettings(v: unknown): Settings {
     notify: typeof s.notify === 'boolean' ? s.notify : DEFAULT_SETTINGS.notify,
     showTgPhoto: typeof s.showTgPhoto === 'boolean' ? s.showTgPhoto : DEFAULT_SETTINGS.showTgPhoto,
     mapPrecision: s.mapPrecision === 'block' ? 'block' : 'area',
+    geoNearby: typeof s.geoNearby === 'boolean' ? s.geoNearby : DEFAULT_SETTINGS.geoNearby,
   };
 }
 

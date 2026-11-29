@@ -1,4 +1,5 @@
-import { CHECKIN_OPTIONS } from '@ryadom/shared';
+import { CHECKIN_OPTIONS, GEO_POINT_GRID_M, GEO_RADIUS_M } from '@ryadom/shared';
+import { GeoNote } from '../components/cards';
 import { Avatar, Banner, Button, Chip, Empty, Label, SectionTitle, Toggle } from '../components/ui';
 import { conn } from '../connection';
 import { interestLabel } from '../format';
@@ -21,6 +22,8 @@ export function Me() {
   const state = useStore(app, (s) => s);
   const status = useStore(conn, (s) => s.status);
   const botUsername = useStore(conn, (s) => s.botUsername);
+  const geo = useStore(conn, (s) => s.geo);
+  const geoCanOpenSettings = useStore(conn, (s) => s.geoCanOpenSettings);
   const profile = effectiveProfile(state);
   const { settings, blocked } = state;
   if (!profile) return null;
@@ -66,6 +69,23 @@ export function Me() {
             Столько вас будут видеть в месте, где вы отметились, даже если закрыть «Рядом». «Уйти» на вкладке «Здесь» снимает
             отметку сразу.
           </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <SectionTitle>Если нет Wi‑Fi</SectionTitle>
+        <div className="card card-flush">
+          <Toggle
+            checked={settings.geoNearby}
+            onChange={(v) => void updateSettings({ geoNearby: v })}
+            label="Искать людей рядом по геолокации"
+            hint={`Если включён VPN или нет Wi‑Fi — найдём людей в радиусе ~${GEO_RADIUS_M} м. Координаты огрубляются до ${GEO_POINT_GRID_M} м и используются только для этого.`}
+          />
+          {settings.geoNearby && (geo === 'denied' || geo === 'unavailable') ? (
+            <div className="toggle-note">
+              <GeoNote geo={geo} canOpenSettings={geoCanOpenSettings} />
+            </div>
+          ) : null}
         </div>
       </section>
 

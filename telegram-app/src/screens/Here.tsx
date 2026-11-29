@@ -1,18 +1,38 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { INTERESTS, type InterestId } from '@ryadom/shared';
-import { CheckinBar, EventCard, MatchRow, PeerCard, ZoneHeader } from '../components/cards';
+import { CheckinBar, EventCard, FallbackActions, LonelyHint, MatchRow, PeerCard, VpnHint, ZoneHeader } from '../components/cards';
 import { Chip, Empty, SectionTitle } from '../components/ui';
 import { conn } from '../connection';
 import { app, push } from '../state';
 import { useStore } from '../store';
 
+/** Сколько ждать в пустой сети, прежде чем подсказать «Никого?». */
+const LONELY_MS = 15_000;
+
+/** true, если условие держится непрерывно ms (сбрасывается при смене key). */
+function useHeldFor(active: boolean, key: string | null, ms: number): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    setHeld(false);
+    if (!active) return;
+    const t = setTimeout(() => setHeld(true), ms);
+    return () => clearTimeout(t);
+  }, [active, key, ms]);
+  return held;
+}
+
 export function Here() {
   const state = useStore(conn, (s) => s);
   const blocked = useStore(app, (s) => s.blocked);
+  const geoOn = useStore(app, (s) => s.settings.geoNearby);
   const [filter, setFilter] = useState<InterestId[]>([]);
-  const { status, zone, me, peers: peersMap, waves, botUsername } = state;
+  const { status, zone, me, peers: peersMap, waves, botUsername, geo, geoCanOpenSettings } = state;
   const online = status === 'online';
-  const cellular = online && zone?.netType === 'cellular' && !zone.venue;
+  /** VPN, но не нашли ни заведение, ни людей рядом по геолокации */
+  const vpnAlone = online && !!zone && zone.kind === 'network' && zone.vpnSuspected;
+  const cellular = online && !!zone && zone.kind === 'network' && zone.netType === 'cellular' && !zone.vpnSuspected;
+  /** в такой зоне человек один: смысла в отметке и списке людей нет */
+  const isolated = vpnAlone || cellular;
 
   const blockedSet = useMemo(() => new Set(blocked.map((b) => b.pid)), [blocked]);
   const all = useMemo(
@@ -43,6 +63,13 @@ export function Here() {
 
   const toggle = (id: InterestId) => setFilter((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id]));
 
+  const plainNetwork = online && !!zone && zone.kind === 'network' && !isolated;
+  const lonely = useHeldFor(plainNetwork && all.length === 0, zone?.id ?? null, LONELY_MS);
+  const vpnHint =
+    online && zone?.vpnSuspected && zone.kind !== 'venue' ? (
+      <VpnHint zone={zone} geoOn={geoOn} geo={geo} geoCanOpenSettings={geoCanOpenSettings} />
+    ) : null;
+
   return (
     <div className="screen-scroll here">
       <ZoneHeader
@@ -50,6 +77,8 @@ export function Here() {
         count={all.length}
         onVenue={() => zone?.venue && push({ kind: 'venue', venue: zone.venue })}
       />
+
+      {vpnAlone ? vpnHint : null}
 
       {events.length ? (
         <div className="hscroll" aria-label="События">
@@ -61,7 +90,7 @@ export function Here() {
         </div>
       ) : null}
 
-      {online && me && !cellular ? <CheckinBar me={me} /> : null}
+      {online && me && !isolated ? <CheckinBar me={me} /> : null}
 
       {matches.length ? (
         <section className="section">
@@ -74,7 +103,7 @@ export function Here() {
         </section>
       ) : null}
 
-      {online && !cellular ? (
+      {online && !isolated ? (
         <section className="section">
           {all.length ? (
             <>
@@ -108,26 +137,37 @@ export function Here() {
             <Empty
               emoji="🌱"
               title="Пока никого"
-              text="Как только кто-то здесь откроет «Рядом», он появится в списке. Расскажите о приложении соседу по столику 😉"
+              text={
+                zone?.kind === 'geo'
+                  ? 'Как только кто-то поблизости откроет «Рядом», он появится в списке.'
+                  : 'Как только кто-то здесь откроет «Рядом», он появится в списке. Расскажите о приложении соседу по столику 😉'
+              }
             />
           )}
+          {lonely && !filter.length ? <LonelyHint /> : null}
         </section>
       ) : null}
+
+      {!vpnAlone ? vpnHint : null}
 
       {status === 'no_wifi' ? (
         <Empty
           emoji="📷"
           title="Есть QR-код на столике?"
-          text="Наведите на него камеру телефона — «Рядом» откроется сразу в зоне заведения, без Wi‑Fi. А заведения и события вокруг — на карте."
-        />
+          text="Отсканируйте его — «Рядом» откроется сразу в зоне заведения, без Wi‑Fi. Или найдём людей в радиусе ~150 м по геолокации. А заведения и события вокруг — на карте."
+        >
+          <FallbackActions geoOn={geoOn} geo={geo} geoCanOpenSettings={geoCanOpenSettings} />
+        </Empty>
       ) : null}
 
       {cellular ? (
         <Empty
           emoji="📡"
           title="Вы в мобильной сети"
-          text="Людей рядом видно в Wi‑Fi сети места или по QR-коду на столике. Заведения и события можно посмотреть на карте."
-        />
+          text="Людей рядом видно в Wi‑Fi сети места, по QR-коду на столике или по геолокации. Заведения и события можно посмотреть на карте."
+        >
+          <FallbackActions geoOn={geoOn} geo={geo} geoCanOpenSettings={geoCanOpenSettings} />
+        </Empty>
       ) : null}
     </div>
   );

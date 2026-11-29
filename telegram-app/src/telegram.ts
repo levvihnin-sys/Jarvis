@@ -95,13 +95,20 @@ export interface LocationManager {
   openSettings(): LocationManager;
 }
 
+export interface ScanQrPopupParams {
+  /** подпись под рамкой сканера (до 64 символов) */
+  text?: string;
+}
+
 export type WebAppEvent =
   | 'themeChanged'
   | 'viewportChanged'
   | 'activated'
   | 'deactivated'
   | 'backButtonClicked'
-  | 'locationManagerUpdated';
+  | 'locationManagerUpdated'
+  | 'qrTextReceived'
+  | 'scanQrPopupClosed';
 
 export interface WebApp {
   initData: string;
@@ -130,6 +137,9 @@ export interface WebApp {
   openLink(url: string): void;
   showAlert(message: string, cb?: () => void): void;
   showConfirm(message: string, cb?: (ok: boolean) => void): void;
+  /** Bot API 6.4+: сканер QR. Колбэк вызывается на каждый распознанный код; true — закрыть сканер. */
+  showScanQrPopup?(params: ScanQrPopupParams, cb?: (text: string) => boolean | void): void;
+  closeScanQrPopup?(): void;
   onEvent(type: WebAppEvent, cb: () => void): void;
   offEvent(type: WebAppEvent, cb: () => void): void;
 }
@@ -313,6 +323,33 @@ export function alertDialog(message: string): Promise<void> {
     window.alert(message);
     resolve();
   });
+}
+
+/** Сканер QR есть в этом клиенте (Bot API 6.4+, телефоны и планшеты). */
+export function canScanQr(): boolean {
+  const w = window.Telegram?.WebApp;
+  if (!w?.showScanQrPopup || !atLeast('6.4')) return false;
+  // в Telegram Desktop и веб-версиях камеры-сканера нет
+  return !/^(tdesktop|web|weba|webk|unknown)$/.test(w.platform);
+}
+
+/** Открывает сканер QR. false — сканера в клиенте нет. */
+export function scanQr(text: string, onText: (text: string) => boolean): boolean {
+  if (!canScanQr()) return false;
+  try {
+    tg().showScanQrPopup!({ text }, onText);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function closeScanQr(): void {
+  try {
+    tg().closeScanQrPopup?.();
+  } catch {
+    /* уже закрыт */
+  }
 }
 
 export function openTelegramLink(url: string): void {

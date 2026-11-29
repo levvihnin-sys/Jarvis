@@ -1032,6 +1032,76 @@ button.chip:active {
   gap: 8px;
 }
 
+/* подсказки «как найти людей»: VPN, мобильная сеть, «Никого?» */
+
+.help-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.help-warning {
+  border-left: 4px solid var(--warning);
+}
+
+[data-scheme='dark'] .help-warning {
+  border-left: 4px solid var(--warning);
+}
+
+.help-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.help-emoji {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--soft);
+  font-size: 19px;
+}
+
+.help-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+  font-size: 14.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.help-text b {
+  font-weight: 750;
+}
+
+.help-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.help-actions-narrow {
+  width: 100%;
+  max-width: 330px;
+  margin-top: 8px;
+}
+
+.help-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+
+.toggle-note {
+  padding: 0 14px 14px;
+}
+
 .hscroll {
   display: flex;
   gap: 10px;

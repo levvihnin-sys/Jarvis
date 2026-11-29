@@ -11,7 +11,12 @@
 //   &tgtheme=1          подставить themeParams как в Telegram (иначе запасная палитра)
 //   &deny=4401|4403|4409  сервер отказывает с этим кодом
 //   &geo=denied         нет доступа к геопозиции
+//   &vpn=1              сервер «видит» VPN: без геолокации человек один, с loc — зона «рядом с вами»
+//   &geo=1              начать с включённой настройкой «Искать людей рядом по геолокации»
+//   &geovenue=1         по геолокации нашлось заведение (зона заведения, via: 'geo')
+//   &qrscan=bad         сканер QR «видит» чужой код (иначе — ссылку на «Зерно»)
 import {
+  GEO_RADIUS_M,
   coarsenLocation,
   tgClientMessageSchema,
   tgLocationSchema,
@@ -176,6 +181,12 @@ const PEERS: TgPeer[] = [
   },
 ];
 
+/** люди «рядом с вами» по геолокации (VPN / мобильная сеть) */
+const GEO_PEERS: TgPeer[] = [
+  { ...PEERS[0]!, via: 'geo', profile: { ...PEERS[0]!.profile, status: 'Летняя веранда, синяя куртка' } },
+  { ...PEERS[1]!, via: 'geo', profile: { ...PEERS[1]!.profile, status: 'На лавочке у входа, с книгой' } },
+];
+
 const CONTACTS: Record<string, TgMatch['contact']> = {
   [MAX]: { tgId: 100200300, username: 'max_designs', name: 'Максим' },
 };
@@ -223,6 +234,7 @@ class FakeSocket implements SocketLike {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private net: string;
   private qr: string | null;
+  private loc: string | null;
   /** сервер отказал — как настоящий Worker, ничего кроме error не шлём */
   private rejecting = false;
 
@@ -230,7 +242,11 @@ class FakeSocket implements SocketLike {
     const u = new URL(url);
     this.net = u.searchParams.get('net') ?? 'unknown';
     this.qr = u.searchParams.get('qr');
-    console.info('[mock] WebSocket', u.pathname, { net: this.net, qr: this.qr });
+    const loc = u.searchParams.get('loc');
+    // как Worker: «lat,lon», не больше 6 знаков после точки (огрубление — на устройстве)
+    this.loc = loc && /^-?\d{1,2}(\.\d{1,6})?,-?\d{1,3}(\.\d{1,6})?$/.test(loc) ? loc : null;
+    if (loc && !this.loc) console.error('[mock] некорректный loc', loc);
+    console.info('[mock] WebSocket', u.pathname, { net: this.net, qr: this.qr, loc: this.loc });
     const deny = Number(params.get('deny'));
     this.rejecting = deny === 4401 || deny === 4403 || deny === 4409 || (!!this.qr && this.qr !== VENUE.id);
     this.later(350, () => {
@@ -265,20 +281,37 @@ class FakeSocket implements SocketLike {
   }
 
   private zone(): TgZone {
-    if (this.qr === VENUE.id) return { id: 'z-venue', kind: 'venue', via: 'qr', netType: this.netType(), venue: VENUE };
-    if (this.net === 'cellular' || params.get('net') === 'cellular')
-      return { id: 'z-solo', kind: 'network', via: 'network', netType: 'cellular', venue: null };
-    if (params.get('zone') === 'network') return { id: 'z-net', kind: 'network', via: 'network', netType: this.netType(), venue: null };
-    return { id: 'z-venue', kind: 'venue', via: 'network', netType: this.netType(), venue: VENUE };
+    const vpn = params.get('vpn') === '1';
+    const cellular = this.net === 'cellular' || params.get('net') === 'cellular';
+    const base = { netType: cellular ? 'cellular' : this.netType(), vpnSuspected: vpn, radiusM: null } as const;
+    if (this.qr === VENUE.id) return { ...base, id: 'z-venue', kind: 'venue', via: 'qr', venue: VENUE };
+    // как Worker: геолокацию учитываем только при VPN или в мобильной сети
+    if (vpn || cellular) {
+      if (this.loc && params.get('geovenue') === '1') return { ...base, id: 'z-venue', kind: 'venue', via: 'geo', venue: VENUE };
+      if (this.loc) return { ...base, id: 'z-geo', kind: 'geo', via: 'geo', venue: null, radiusM: GEO_RADIUS_M };
+      return { ...base, id: vpn ? 'z-vpn' : 'z-solo', kind: 'network', via: 'network', venue: null };
+    }
+    if (params.get('zone') === 'network') return { ...base, id: 'z-net', kind: 'network', via: 'network', venue: null };
+    return { ...base, id: 'z-venue', kind: 'venue', via: 'network', venue: VENUE };
   }
 
   private netType(): TgZone['netType'] {
     return this.net === 'wifi' || this.net === 'cellular' ? this.net : 'unknown';
   }
 
+  /** все люди зоны (без учёта блокировок) */
+  private everyone(zone: TgZone): TgPeer[] {
+    if (zone.kind === 'network' && (zone.vpnSuspected || zone.netType === 'cellular')) return [];
+    if (params.get('empty') === '1') return [];
+    return zone.kind === 'geo' ? GEO_PEERS : PEERS;
+  }
+
   private peers(zone: TgZone): TgPeer[] {
-    if (zone.netType === 'cellular' || params.get('empty') === '1') return [];
-    return PEERS.filter((p) => !server.blocked.has(p.id));
+    return this.everyone(zone).filter((p) => !server.blocked.has(p.id));
+  }
+
+  private find(id: string): TgPeer | undefined {
+    return this.everyone(this.zone()).find((p) => p.id === id);
   }
 
   send(data: string): void {
@@ -327,7 +360,7 @@ class FakeSocket implements SocketLike {
         if (msg.on) server.likes.add(msg.to);
         else server.likes.delete(msg.to);
         this.push({ t: 'me', me: meMsg() });
-        const peer = PEERS.find((p) => p.id === msg.to);
+        const peer = this.find(msg.to);
         const contact = CONTACTS[msg.to];
         if (msg.on && peer && contact && !server.matches.some((m) => m.peer === msg.to)) {
           this.later(1000, () => {
@@ -346,7 +379,7 @@ class FakeSocket implements SocketLike {
         break;
       }
       case 'wave': {
-        const peer = PEERS.find((p) => p.id === msg.to);
+        const peer = this.find(msg.to);
         if (peer) {
           this.later(1600, () => this.push({ t: 'wave', from: peer.id, nickname: peer.profile.nickname, at: Date.now() }));
         }
@@ -358,7 +391,7 @@ class FakeSocket implements SocketLike {
           this.push({ t: 'peer_left', id: msg.id });
         } else {
           server.blocked.delete(msg.id);
-          const peer = PEERS.find((p) => p.id === msg.id);
+          const peer = this.find(msg.id);
           if (peer) this.push({ t: 'peer', peer });
         }
         break;
@@ -481,6 +514,8 @@ function versionAtLeast(have: string, want: string): boolean {
 
 function memoryStorage(): DeviceStorage {
   const m = new Map<string, string>();
+  // ?geo=1 — как будто настройку «по геолокации» уже включили
+  if (params.get('geo') === '1') m.set('ryadom.settings', JSON.stringify({ geoNearby: true }));
   const ds: DeviceStorage = {
     setItem(k, v, cb) {
       m.set(k, v);
@@ -564,6 +599,7 @@ function fakeWebApp(): WebApp {
 
   const handlers = new Map<string, Set<() => void>>();
   const backHandlers = new Set<() => void>();
+  let scanTimer: ReturnType<typeof setTimeout> | null = null;
   const version = '9.1';
   const noop = () => {};
 
@@ -660,6 +696,25 @@ function fakeWebApp(): WebApp {
       cb?.();
     },
     showConfirm: (m, cb) => cb?.(window.confirm(m)),
+    // «камера» через секунду видит QR со столика «Зерна» (или чужой код при ?qrscan=bad)
+    showScanQrPopup: (p, cb) => {
+      console.info('[mock] showScanQrPopup', p);
+      const text =
+        params.get('qrscan') === 'bad'
+          ? 'WIFI:T:WPA;S:Zerno_Guest;P:latte2024;;'
+          : `https://t.me/RyadomNow_bot?startapp=v_${VENUE.id}`;
+      if (scanTimer) clearTimeout(scanTimer);
+      scanTimer = setTimeout(() => {
+        scanTimer = null;
+        const close = cb?.(text);
+        console.info('[mock] QR распознан', text, close === true ? '→ сканер закрыт' : '');
+      }, 900);
+    },
+    closeScanQrPopup: () => {
+      console.info('[mock] closeScanQrPopup');
+      if (scanTimer) clearTimeout(scanTimer);
+      scanTimer = null;
+    },
     onEvent: (type, cb) => {
       if (!handlers.has(type)) handlers.set(type, new Set());
       handlers.get(type)!.add(cb);

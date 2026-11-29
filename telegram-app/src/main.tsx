@@ -6,7 +6,7 @@ import { App } from './App';
 import { configureApi } from './api';
 import { bindEnvironment, configure, type SocketFactory, type SocketLike } from './connection';
 import { installMock, shouldMock } from './mock';
-import { boot, buildHello } from './state';
+import { app, boot, buildHello } from './state';
 import { initTelegram, tg } from './telegram';
 
 let socketFactory: SocketFactory = (url) => new WebSocket(url) as unknown as SocketLike;
@@ -28,6 +28,7 @@ configure({
   qr: venueIdFromStartParam(webApp.initDataUnsafe?.start_param),
   socketFactory,
   hello: buildHello,
+  geoEnabled: () => app.get().settings.geoNearby,
 });
 bindEnvironment();
 

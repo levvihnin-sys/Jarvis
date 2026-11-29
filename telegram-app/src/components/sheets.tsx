@@ -85,7 +85,7 @@ export function PeerSheet({ id, snapshot }: { id: string; snapshot: TgPeer }) {
           {presence ? (
             <span className={live && peer.live ? 'presence is-live' : 'presence'}>{presence}</span>
           ) : null}
-          {peer.via === 'qr' ? <span className="badge">по QR</span> : null}
+          {peer.via === 'qr' ? <span className="badge">по QR</span> : peer.via === 'geo' ? <span className="badge">рядом по гео</span> : null}
         </div>
       </div>
 
@@ -247,7 +247,13 @@ export function VenueSheet({ venue }: { venue: PublicVenue }) {
         {venue.address ? <div className="venue-addr">{venue.address}</div> : null}
       </div>
       {here ? (
-        <Banner>{zone?.via === 'qr' ? '📷 Вы здесь по QR-коду заведения.' : '📶 Вы подключены к Wi‑Fi этого места.'}</Banner>
+        <Banner>
+          {zone?.via === 'qr'
+            ? '📷 Вы здесь по QR-коду заведения.'
+            : zone?.via === 'geo'
+              ? '📍 Вы здесь по геолокации.'
+              : '📶 Вы подключены к Wi‑Fi этого места.'}
+        </Banner>
       ) : null}
       {venue.description ? (
         <div className="card">

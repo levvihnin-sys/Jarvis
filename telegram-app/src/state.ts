@@ -7,12 +7,13 @@ import {
   type TgClientMessage,
   type TgPeer,
   type TgProfile,
+  venueIdFromStartParam,
 } from '@ryadom/shared';
 import * as connection from './connection';
 import { deleteLocation } from './api';
 import { clearAll, DEFAULT_SETTINGS, loadAll, save, type BlockedPeer, type Settings } from './storage';
 import { createStore } from './store';
-import { tgUser } from './telegram';
+import { closeScanQr, haptics, scanQr, tgUser } from './telegram';
 
 export interface AppState {
   ready: boolean;
@@ -97,6 +98,57 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     if (p) update.profile = p;
   }
   if (Object.keys(update).length > 1) connection.send(update);
+  if (patch.geoNearby !== undefined && patch.geoNearby !== prev.geoNearby) connection.geoChanged();
+}
+
+/** «Искать по геолокации» из подсказки на «Здесь»: включить настройку и переподключиться. */
+export function enableGeoSearch(): Promise<void> {
+  return updateSettings({ geoNearby: true });
+}
+
+/**
+ * Id заведения из текста QR-кода «Рядом»: ссылка вида https://t.me/<бот>?startapp=v_<id>
+ * (или tg://resolve?…&startapp=v_<id>), на крайний случай — сам start_param.
+ */
+export function venueIdFromQrText(text: string): string | null {
+  const t = text.trim();
+  const direct = venueIdFromStartParam(t);
+  if (direct) return direct;
+  let u: URL;
+  try {
+    u = new URL(t);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  const telegram = u.protocol === 'tg:' || host === 't.me' || host === 'telegram.me' || host === 'www.t.me';
+  return telegram ? venueIdFromStartParam(u.searchParams.get('startapp')) : null;
+}
+
+/** Сканер QR Telegram → зона заведения. false — сканера в этом клиенте нет. */
+export function scanVenueQr(): boolean {
+  let handled = false;
+  return scanQr('Наведите камеру на QR-код «Рядом» на столике', (text) => {
+    // колбэк приходит на каждый распознанный код — реагируем на первый
+    if (handled) return true;
+    handled = true;
+    closeScanQr();
+    const id = venueIdFromQrText(text);
+    if (!id) {
+      haptics.error();
+      toast('Это не QR-код «Рядом»', 'warning');
+      return true;
+    }
+    haptics.success();
+    const c = connection.conn.get();
+    if (c.status === 'online' && c.zone?.venue?.id === id) {
+      toast(`Вы уже здесь: ${c.zone.venue.name}`, 'success');
+      return true;
+    }
+    connection.joinByQr(id);
+    toast('📷 QR-код распознан — подключаемся к заведению', 'success', 3500, true);
+    return true;
+  });
 }
 
 export async function blockPeer(pid: string, nickname: string): Promise<void> {
