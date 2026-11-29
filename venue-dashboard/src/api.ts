@@ -16,6 +16,22 @@ import type {
 
 const TOKEN_KEY = 'ryadom.cabinet.token';
 
+export interface AuthMethods {
+  telegram: boolean;
+  password: boolean;
+  botUsername?: string;
+}
+
+/** initData, если кабинет открыт внутри Telegram */
+export function telegramInitData(): string | null {
+  const w = window as unknown as { Telegram?: { WebApp?: { initData?: string; ready?: () => void; expand?: () => void } } };
+  const app = w.Telegram?.WebApp;
+  if (!app?.initData) return null;
+  app.ready?.();
+  app.expand?.();
+  return app.initData;
+}
+
 export function getToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -147,6 +163,12 @@ export const api = {
   register: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/register', c, false),
   login: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/login', c, false),
   logout: (token: string) => request<void>('POST', '/api/auth/logout', undefined, token),
+  telegramLogin: (initData: string) => request<AuthResponse>('POST', '/api/auth/telegram', { initData }, false),
+  /** Node-сервер такого маршрута не знает (404) — тогда вход по паролю */
+  authMethods: () =>
+    request<AuthMethods>('GET', '/api/auth/methods', undefined, false).catch(
+      (): AuthMethods => ({ telegram: false, password: true }),
+    ),
   me: () => request<{ account: Account }>('GET', '/api/auth/me').then((r) => r.account),
   whoami: () => request<WhoAmIResponse>('GET', '/api/whoami', undefined, false),
 

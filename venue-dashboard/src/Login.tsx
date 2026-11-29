@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { credentialsSchema, type AuthResponse } from '@ryadom/shared';
-import { ApiRequestError, api, errorMessage, zodFieldErrors, type FieldErrors } from './api';
+import { ApiRequestError, api, errorMessage, telegramInitData, zodFieldErrors, type AuthMethods, type FieldErrors } from './api';
 import { Banner, Field, Logo } from './ui';
 
 type Mode = 'login' | 'register';
@@ -13,6 +13,28 @@ export function Login({ notice, onAuth }: { notice: string | null; onAuth: (r: A
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
+  const [tgBusy, setTgBusy] = useState(false);
+
+  // Внутри Telegram входим сразу по подписи Telegram, без пароля
+  useEffect(() => {
+    const initData = telegramInitData();
+    if (initData) {
+      setTgBusy(true);
+      api
+        .telegramLogin(initData)
+        .then(onAuth)
+        .catch((e) => {
+          setTgBusy(false);
+          setFormError(errorMessage(e));
+          setMethods({ telegram: true, password: false });
+        });
+      return;
+    }
+    void api.authMethods().then(setMethods);
+    // только при открытии экрана входа
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function switchMode(m: Mode) {
     setMode(m);
@@ -83,6 +105,25 @@ export function Login({ notice, onAuth }: { notice: string | null; onAuth: (r: A
       </section>
 
       <section className="auth-panel">
+        {tgBusy ? (
+          <div className="card auth-card">
+            <h2 className="auth-card-title">Входим через Telegram…</h2>
+          </div>
+        ) : methods && !methods.password ? (
+          <div className="card auth-card">
+            <h2 className="auth-card-title">Вход через Telegram</h2>
+            {formError && <Banner kind="error">{formError}</Banner>}
+            <p>
+              Кабинет открывается внутри Telegram — без паролей. Откройте бота
+              {methods.botUsername ? <> <b>@{methods.botUsername}</b></> : null} и отправьте команду <b>/cabinet</b>.
+            </p>
+            {methods.botUsername && (
+              <a className="btn btn-primary btn-block" href={`https://t.me/${methods.botUsername}?start=cabinet`}>
+                Открыть в Telegram
+              </a>
+            )}
+          </div>
+        ) : (
         <form className="card auth-card" onSubmit={submit} noValidate>
           <div className="segmented" role="tablist" aria-label="Вход или регистрация">
             <button
@@ -172,6 +213,7 @@ export function Login({ notice, onAuth }: { notice: string | null; onAuth: (r: A
             )}
           </p>
         </form>
+        )}
       </section>
     </div>
   );

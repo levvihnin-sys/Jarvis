@@ -1491,3 +1491,20 @@ textarea:focus {
     width: 100%;
   }
 }
+
+/* ── QR для столиков ─────────────────────────────────────────────────── */
+.qr-page { display: grid; gap: 16px; }
+.qr-card { display: grid; gap: 20px; justify-items: center; text-align: center; }
+.qr-print { display: grid; gap: 12px; justify-items: center; max-width: 360px; }
+.qr-title { font-size: 28px; font-weight: 800; margin: 0; }
+.qr-image { width: min(280px, 70vw); aspect-ratio: 1; background: #fff; border-radius: 16px; padding: 8px; }
+.qr-image svg { width: 100%; height: 100%; display: block; }
+.qr-caption { margin: 0; color: var(--muted, #666); line-height: 1.45; }
+.qr-brand { margin: 0; font-weight: 700; }
+.qr-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+@media print {
+  body * { visibility: hidden; }
+  .qr-print, .qr-print * { visibility: visible; }
+  .qr-print { position: fixed; inset: 0; margin: auto; max-width: 12cm; color: #000; }
+  .qr-caption { color: #333; }
+}

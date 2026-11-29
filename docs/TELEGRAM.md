@@ -1,0 +1,114 @@
+# Telegram-версия «Рядом»
+
+Бот: **@RyadomNow_bot**. Состав:
+
+```
+telegram-app/      Mini App (React + Vite) — открывается кнопкой бота или по QR заведения
+telegram-worker/   бэкенд на Cloudflare Workers + Durable Objects: Mini App, кабинет, бот, зоны
+shared/src/tg.ts   протокол Mini App ↔ Worker (zod-схемы, проверка initData)
+```
+
+## Как это работает
+
+1. Человек открывает Mini App (кнопка «Открыть» у бота или QR на столике `t.me/RyadomNow_bot?startapp=v_<id заведения>`).
+2. Mini App подключается по WebSocket и передаёт подписанный Telegram `initData`. Worker проверяет подпись токеном бота.
+3. Зона определяется Worker'ом:
+   * QR заведения → зона этого заведения;
+   * иначе — по адресу сети (`CF-Connecting-IP`: IPv4, IPv6 /64); если сеть привязана к заведению — зона заведения;
+   * мобильный интернет → зона из одного себя (подключитесь к Wi‑Fi или отсканируйте QR).
+4. Человек «отмечается» на выбранное время (по умолчанию 1 час) и может закрыть Mini App — он остаётся виден.
+5. «👋 Помахать» — бот присылает уведомление. «Хочу познакомиться» — тайная симпатия; если взаимно,
+   бот присылает обоим контакт друг друга, и общение продолжается в обычном Telegram.
+
+Собеседники видят только псевдоним (`pid` = HMAC от Telegram ID) и анкету. Telegram-контакт раскрывается
+только при взаимной симпатии.
+
+## Контракт API
+
+Все сообщения — `shared/src/tg.ts`.
+
+### WebSocket
+
+```
+wss://<host>/api/tg/ws?initData=<urlencoded initData>&net=<wifi|cellular|unknown>[&qr=<venueId>]
+```
+
+Браузер не видит HTTP-статус неудачного апгрейда, поэтому сервер всегда принимает соединение и при отказе
+присылает `{t:'error'}` и закрывает его с кодом: `4401` — неверный или просроченный (старше 24 ч) initData,
+`4403` — временный бан, `4404` — неизвестное заведение в `qr`, `4409` — приложение открыто в другом месте.
+
+Клиент сначала шлёт `hello` (профиль, уведомления, минуты отметки, локальный список блокировок),
+сервер отвечает `welcome` (зона, люди, `me`). Дальше `update`, `leave`, `like`, `wave`, `block`, `report`, `ping`.
+Сервер шлёт `peer`, `peer_left`, `peers`, `zone`, `me`, `wave`, `match`, `left`, `error`, `pong`.
+
+### HTTP
+
+| Метод | Путь | Заголовок | Ответ |
+|---|---|---|---|
+| GET | `/api/tg/config` | — | `{ botUsername }` |
+| GET | `/api/tg/map?bbox=minLon,minLat,maxLon,maxLat` | `X-Init-Data` | `TgMapResponse` (людей видно, только если вы сами на карте) |
+| PUT | `/api/tg/map/location` | `X-Init-Data` | `204`; тело `{lat, lon, precision}` — огрублено на клиенте, сервер огрубляет повторно; живёт 30 минут |
+| DELETE | `/api/tg/map/location` | `X-Init-Data` | `204` |
+| GET | `/api/venues/:id` | — | `PublicVenue` |
+| GET | `/api/venues?bbox=…` | — | `{ venues }` |
+| POST | `/api/auth/telegram` | — | `AuthResponse` по `{ initData }` — вход владельца заведения в кабинет |
+
+Кабинет (`/cabinet/`) использует те же `/api/cabinet/*`, что и Node-сервер (`docs/API.md`), но вход — только через Telegram.
+
+### Бот
+
+* `/start` — приветствие и кнопка открытия Mini App;
+* `/cabinet` — кабинет заведения (Mini App на `/cabinet/`);
+* `/leave` — снять свою отметку;
+* `/help`, `/privacy`.
+
+Уведомления: «👋 Вам помахали…», «💫 Взаимно!» с контактом. Только если человек не выключил их в настройках.
+
+## Развёртывание на Cloudflare (≈10 минут, бесплатный план)
+
+Durable Objects на бесплатном плане работают с SQLite-хранилищем — так они и объявлены (`new_sqlite_classes`).
+
+1. Зарегистрируйтесь на <https://dash.cloudflare.com> (бесплатно).
+2. **Workers & Pages → Create → Import a repository** → GitHub → `levvihnin-sys/Jarvis`.
+3. Настройки проекта:
+   * **Project name**: `ryadom-tg` (должно совпадать с `name` в `telegram-worker/wrangler.jsonc`);
+   * **Branch**: `ccr-3fc03e42-ekuw1y`;
+   * **Root directory**: `/` (корень репозитория);
+   * **Build command**:
+     ```
+     npx -y npm@11 ci --workspace=@ryadom/shared --workspace=@ryadom/telegram-app --workspace=@ryadom/venue-dashboard --workspace=@ryadom/telegram-worker --include-workspace-root && npm run build -w @ryadom/telegram-worker
+     ```
+   * **Deploy command**: `npx wrangler deploy --config telegram-worker/wrangler.jsonc`;
+   * **Build variables**: `NODE_VERSION` = `22`.
+4. **Deploy**. Адрес будет вида `https://ryadom-tg.<ваш-поддомен>.workers.dev`.
+5. Worker → **Settings → Variables and Secrets** → добавьте три значения типа **Secret**:
+   | Имя | Значение |
+   |---|---|
+   | `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
+   | `WEBHOOK_SECRET` | длинная случайная строка (латиница и цифры) |
+   | `ZONE_SECRET` | другая длинная случайная строка |
+6. Откройте один раз в браузере: `https://ryadom-tg.<…>.workers.dev/api/tg/setup?key=<WEBHOOK_SECRET>` — должно прийти
+   `"ok": true`. Это подключит webhook бота, команды и кнопку «Открыть».
+7. В @BotFather: `/mybots` → @RyadomNow_bot → **Bot Settings → Configure Mini App → Enable Mini App** → URL
+   `https://ryadom-tg.<…>.workers.dev`. Это нужно для ссылок `t.me/RyadomNow_bot?startapp=…` (QR-коды заведений).
+8. Проверьте: напишите боту `/start` → «Открыть «Рядом»». С двух телефонов в одной Wi‑Fi вы должны увидеть друг друга.
+
+Кабинет заведения: боту `/cabinet` → «Открыть кабинет» (вход по Telegram, без пароля).
+Вкладка **QR для столиков** — готовый к печати код.
+
+## Локальная разработка
+
+```bash
+npm run build -w @ryadom/telegram-worker   # собрать Mini App и кабинет в telegram-worker/public
+npm run dev -w @ryadom/telegram-worker     # wrangler dev на http://localhost:8787 (нужен .dev.vars с секретами)
+npm test -w @ryadom/telegram-worker        # интеграционные тесты: настоящий workerd + поддельный Bot API
+```
+
+`.dev.vars` для локального запуска (не коммитится):
+
+```
+TELEGRAM_BOT_TOKEN=000:test
+WEBHOOK_SECRET=dev-secret
+ZONE_SECRET=dev-zone-secret
+DEV_IP_HEADER=x-test-ip
+```

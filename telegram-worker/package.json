@@ -1,0 +1,27 @@
+{
+  "name": "@ryadom/telegram-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Бэкенд Telegram-версии «Рядом» на Cloudflare Workers + Durable Objects",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "npm run build -w @ryadom/telegram-app && npm run build -w @ryadom/venue-dashboard && node scripts/assemble-assets.mjs",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ryadom/shared": "*",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/node": "^22.20.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "~6.0.3",
+    "vitest": "^4.0.0",
+    "wrangler": "^4.169.1",
+    "ws": "^8.18.0"
+  }
+}

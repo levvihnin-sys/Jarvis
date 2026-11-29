@@ -7,6 +7,7 @@ export const VENUE_TABS = [
   { id: 'networks', label: 'Wi‑Fi сети' },
   { id: 'events', label: 'События' },
   { id: 'stats', label: 'Статистика' },
+  { id: 'qr', label: 'QR для столиков' },
 ] as const;
 export type VenueTab = (typeof VENUE_TABS)[number]['id'];
 

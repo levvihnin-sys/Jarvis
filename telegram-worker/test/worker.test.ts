@@ -1,0 +1,341 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { signInitData, type AuthResponse, type TgMapResponse, type Venue, type VenueStats } from '@ryadom/shared';
+import { api, BOT_TOKEN, makeUser, profile, sleep, startStand, TgClient, WEBHOOK_SECRET, type Stand } from './harness';
+
+let stand: Stand;
+const open: TgClient[] = [];
+
+beforeAll(async () => {
+  stand = await startStand();
+}, 120_000);
+
+afterAll(async () => {
+  for (const c of open) c.ws?.terminate();
+  await stand?.stop();
+});
+
+async function client(name: string, opts: ConstructorParameters<typeof TgClient>[2], extra: Parameters<typeof makeUser>[1] = {}) {
+  const c = new TgClient(stand, makeUser(name, extra), opts);
+  open.push(c);
+  await c.open();
+  return c;
+}
+
+const callsTo = (chatId: number) => stand.calls.filter((c) => c.method === 'sendMessage' && c.body.chat_id === chatId);
+
+async function owner(name = 'Owner') {
+  const user = makeUser(name);
+  const initData = await signInitData({ user }, BOT_TOKEN);
+  const r = await api<AuthResponse>(stand, 'POST', '/api/auth/telegram', { initData });
+  expect(r.status).toBe(200);
+  return { user, auth: { authorization: `Bearer ${r.body.token}` } };
+}
+
+const venueBody = {
+  name: 'Кофейня «Зерно»',
+  category: 'cafe',
+  description: 'Настолки по пятницам',
+  address: 'Тверская 1',
+  lat: 55.7577,
+  lon: 37.6136,
+  published: true,
+};
+
+describe('connection', () => {
+  it('rejects forged initData with close code 4401', async () => {
+    const c = new TgClient(stand, makeUser('Mallory'), { ip: '203.0.113.1', initData: 'user=%7B%22id%22%3A1%7D&auth_date=1&hash=' + '0'.repeat(64) });
+    open.push(c);
+    const err = c.next('error');
+    await c.open();
+    expect((await err).code).toBe('unauthorized');
+    expect(await c.waitClose()).toBe(4401);
+  });
+
+  it('people on one network see each other by pseudonym only', async () => {
+    const anna = await client('Anna', { ip: '203.0.113.10' });
+    const wa = await anna.hello(profile('Аня', { interests: ['coffee', 'flirt'] }));
+    expect(wa.peers).toEqual([]);
+    expect(wa.zone.kind).toBe('network');
+    expect(wa.botUsername).toBe('RyadomNow_bot');
+
+    const boris = await client('Boris', { ip: '203.0.113.10' });
+    const annaSees = anna.next('peer');
+    const wb = await boris.hello(profile('Борис'));
+    expect(wb.peers.map((p) => p.profile.nickname)).toEqual(['Аня']);
+    const peerA = wb.peers[0]!;
+    expect(peerA.id).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    expect(JSON.stringify(wb)).not.toContain(String(anna.user.id));
+    expect(JSON.stringify(wb)).not.toContain(anna.user.username!);
+    expect(peerA.live).toBe(true);
+    expect((await annaSees).peer.profile.nickname).toBe('Борис');
+
+    const stranger = await client('Stranger', { ip: '198.51.100.10' });
+    expect((await stranger.hello(profile('Чужой'))).peers).toEqual([]);
+  });
+
+  it('cellular users are isolated', async () => {
+    const a = await client('CellA', { ip: '100.64.1.1', net: 'cellular' });
+    await a.hello(profile('A'));
+    const b = await client('CellB', { ip: '100.64.1.1', net: 'cellular' });
+    const wb = await b.hello(profile('B'));
+    expect(wb.peers).toEqual([]);
+    expect(wb.zone.netType).toBe('cellular');
+  });
+});
+
+describe('check-in', () => {
+  it('stays visible after closing the app while the check-in lasts; "only while open" disappears', async () => {
+    const ip = '203.0.113.20';
+    const stay = await client('Stay', { ip });
+    await stay.hello(profile('Остаюсь'), 60);
+    const brief = await client('Brief', { ip });
+    await brief.hello(profile('Ненадолго'), 0);
+    const watcher = await client('Watcher', { ip });
+    const w = await watcher.hello(profile('Смотрю'));
+    expect(w.peers.map((p) => p.profile.nickname).sort()).toEqual(['Ненадолго', 'Остаюсь']);
+
+    const offline = watcher.next('peer', (m) => m.peer.profile.nickname === 'Остаюсь' && !m.peer.live);
+    await stay.close();
+    expect((await offline).peer.until).toBeGreaterThan(Date.now());
+
+    const gone = watcher.next('peer_left');
+    await brief.close();
+    await gone;
+
+    const late = await client('Late', { ip });
+    const wl = await late.hello(profile('Позже'));
+    expect(wl.peers.map((p) => p.profile.nickname).sort()).toEqual(['Остаюсь', 'Смотрю']);
+    expect(wl.peers.find((p) => p.profile.nickname === 'Остаюсь')?.live).toBe(false);
+  });
+
+  it('leave removes the check-in', async () => {
+    const ip = '203.0.113.21';
+    const a = await client('Leaver', { ip });
+    await a.hello(profile('Ухожу'));
+    const b = await client('Stayer', { ip });
+    await b.hello(profile('Тут'));
+    const left = b.next('peer_left');
+    const ack = a.next('left');
+    a.send({ t: 'leave' });
+    await ack;
+    await left;
+  });
+});
+
+describe('waves and matches', () => {
+  it('mutual like reveals Telegram contacts to both, via WS and the bot', async () => {
+    const ip = '203.0.113.30';
+    const a = await client('Liza', { ip });
+    await a.hello(profile('Лиза'));
+    const b = await client('Max', { ip });
+    const peerForA = a.next('peer');
+    const wb = await b.hello(profile('Макс'));
+    const lizaPid = wb.peers[0]!.id;
+    const maxPid = (await peerForA).peer.id;
+
+    b.send({ t: 'like', to: lizaPid, on: true });
+    expect((await b.next('me')).me.likes).toEqual([lizaPid]);
+    await a.expectNo('match', 300); // симпатия тайная, пока не взаимна
+
+    const matchA = a.next('match');
+    const matchB = b.next('match');
+    a.send({ t: 'like', to: maxPid, on: true });
+    const [ma, mb] = await Promise.all([matchA, matchB]);
+    expect(ma.match.contact.username).toBe(b.user.username);
+    expect(mb.match.contact.username).toBe(a.user.username);
+    await sleep(300);
+    expect(callsTo(a.user.id).some((c) => String(c.body.text).includes('Взаимно') && String(c.body.text).includes(b.user.username!))).toBe(true);
+    expect(callsTo(b.user.id).some((c) => String(c.body.text).includes(a.user.username!))).toBe(true);
+  });
+
+  it('wave: live → WS event; app closed → bot notification; cooldown', async () => {
+    const ip = '203.0.113.31';
+    const waver = await client('Waver', { ip });
+    await waver.hello(profile('Вера', { gender: 'f' }));
+    const target = await client('Target', { ip });
+    const peerForWaver = waver.next('peer');
+    const wt = await target.hello(profile('Тимур'), 60);
+    const veraPid = wt.peers[0]!.id;
+    const timurPid = (await peerForWaver).peer.id;
+
+    const got = target.next('wave');
+    waver.send({ t: 'wave', to: timurPid });
+    expect((await got).nickname).toBe('Вера');
+
+    const limited = waver.next('error', (m) => m.code === 'rate_limited');
+    waver.send({ t: 'wave', to: timurPid });
+    await limited;
+
+    // Тимур закрыл приложение, но отмечен — Вера получает уведомление от бота при взмахе
+    const offline = waver.next('peer', (m) => !m.peer.live);
+    await target.close();
+    await offline;
+    const back = target.user;
+    const third = await client('Third', { ip });
+    await third.hello(profile('Тоня', { gender: 'f' }));
+    third.send({ t: 'wave', to: timurPid });
+    await sleep(500);
+    const notes = callsTo(back.id);
+    expect(notes.some((c) => String(c.body.text).includes('Тоня') && String(c.body.text).includes('помахала'))).toBe(true);
+    expect(veraPid).toMatch(/^[A-Za-z0-9_-]{16}$/);
+  });
+});
+
+describe('safety', () => {
+  it('block hides both people from each other', async () => {
+    const ip = '203.0.113.40';
+    const a = await client('Blocker', { ip });
+    await a.hello(profile('A'));
+    const b = await client('Blocked', { ip });
+    const peerForA = a.next('peer');
+    const wb = await b.hello(profile('B'));
+    const aPid = wb.peers[0]!.id;
+    const bPid = (await peerForA).peer.id;
+    const goneA = a.next('peer_left');
+    const goneB = b.next('peer_left');
+    a.send({ t: 'block', id: bPid, on: true });
+    expect((await goneA).id).toBe(bPid);
+    expect((await goneB).id).toBe(aPid);
+  });
+
+  it('reports from distinct people ban the account (threshold 2 in tests)', async () => {
+    const ip = '203.0.113.41';
+    const bad = await client('Spammer', { ip });
+    await bad.hello(profile('Спам'));
+    const r1 = await client('R1', { ip });
+    const w1 = await r1.hello(profile('R1'));
+    const r2 = await client('R2', { ip });
+    await r2.hello(profile('R2'));
+    const badPid = w1.peers.find((p) => p.profile.nickname === 'Спам')!.id;
+    r1.send({ t: 'report', id: badPid, reason: 'spam' });
+    await sleep(300);
+    expect(bad.closeCode).toBeNull();
+    r2.send({ t: 'report', id: badPid, reason: 'harassment' });
+    expect(await bad.waitClose()).toBe(4403);
+    const again = new TgClient(stand, bad.user, { ip });
+    open.push(again);
+    const err = again.next('error');
+    await again.open();
+    expect((await err).code).toBe('banned');
+  });
+});
+
+describe('venues', () => {
+  it('cabinet via Telegram login; QR and venue Wi‑Fi land in the same zone; events reach guests live', async () => {
+    const { auth } = await owner();
+    expect((await api(stand, 'POST', '/api/auth/login', { email: 'a@b.c', password: '12345678' })).status).toBe(400);
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', venueBody, auth);
+    expect(v.status).toBe(201);
+    const venueId = v.body.id;
+
+    const qrGuest = await client('QrGuest', { ip: '198.51.100.50', qr: venueId });
+    const wq = await qrGuest.hello(profile('По QR'));
+    expect(wq.zone.kind).toBe('venue');
+    expect(wq.zone.via).toBe('qr');
+    expect(wq.zone.venue?.name).toBe('Кофейня «Зерно»');
+
+    // QR из start_param initData работает так же
+    const startGuest = await client('StartGuest', { ip: '198.51.100.51', startParam: `v_${venueId}` });
+    expect((await startGuest.hello(profile('Через ссылку'))).zone.venue?.id).toBe(venueId);
+
+    const net = await api(stand, 'POST', `/api/cabinet/venues/${venueId}/networks`, { ssid: null, address: null }, { ...auth, 'x-test-ip': '203.0.113.50' });
+    expect(net.status).toBe(201);
+    const wifiGuest = await client('WifiGuest', { ip: '203.0.113.50' });
+    const ww = await wifiGuest.hello(profile('По Wi‑Fi'));
+    expect(ww.zone.via).toBe('network');
+    expect(ww.zone.venue?.id).toBe(venueId);
+    expect(ww.peers.map((p) => p.profile.nickname).sort()).toEqual(['По QR', 'Через ссылку']);
+    expect(ww.peers.find((p) => p.profile.nickname === 'По QR')?.via).toBe('qr');
+
+    const zoneUpdate = qrGuest.next('zone', (m) => (m.zone.venue?.events.length ?? 0) > 0);
+    const now = Date.now();
+    const ev = await api(stand, 'POST', `/api/cabinet/venues/${venueId}/events`, {
+      title: 'Турнир по Каркассону', description: '', startsAt: now + 3600e3, endsAt: now + 7200e3, interests: ['play'],
+    }, auth);
+    expect(ev.status).toBe(201);
+    expect((await zoneUpdate).zone.venue?.events[0]?.title).toBe('Турнир по Каркассону');
+
+    const stats = await api<VenueStats>(stand, 'GET', `/api/cabinet/venues/${venueId}/stats`, undefined, auth);
+    expect(stats.body.online).toBe(3);
+    expect(stats.body.interests).toEqual({ chat: 3 });
+
+    const unknown = new TgClient(stand, makeUser('Lost'), { ip: '198.51.100.52', qr: 'NoSuchVenue123' });
+    open.push(unknown);
+    const err = unknown.next('error');
+    await unknown.open();
+    expect((await err).code).toBe('unknown_venue');
+    expect(await unknown.waitClose()).toBe(4404);
+  });
+
+  it('cabinet isolates owners and requires a session', async () => {
+    expect((await api(stand, 'GET', '/api/cabinet/venues')).status).toBe(401);
+    const a = await owner('OwnerA');
+    const b = await owner('OwnerB');
+    const v = await api<Venue>(stand, 'POST', '/api/cabinet/venues', { ...venueBody, name: 'Только моё' }, a.auth);
+    expect((await api(stand, 'GET', `/api/cabinet/venues/${v.body.id}`, undefined, b.auth)).status).toBe(404);
+    expect((await api(stand, 'GET', `/api/venues/${v.body.id}`)).status).toBe(200);
+  });
+});
+
+describe('map', () => {
+  it('people are visible only to those who share themselves, with coarse location', async () => {
+    const u1 = makeUser('MapOne');
+    const u2 = makeUser('MapTwo');
+    const h1 = { 'x-init-data': await signInitData({ user: u1 }, BOT_TOKEN) };
+    const h2 = { 'x-init-data': await signInitData({ user: u2 }, BOT_TOKEN) };
+    const card = { nickname: 'Карта', avatar: { emoji: '🦊', color: '#ff8800' }, interests: ['walk'] };
+    const bbox = '/api/tg/map?bbox=37.5,55.7,37.7,55.8';
+
+    expect((await api(stand, 'GET', bbox)).status).toBe(401);
+    expect((await api(stand, 'PUT', '/api/tg/map/location', { lat: 55.751244, lon: 37.618423, precision: 'block', card }, h1)).status).toBe(204);
+    const notSharing = await api<TgMapResponse>(stand, 'GET', bbox, undefined, h2);
+    expect(notSharing.body).toMatchObject({ sharing: false, people: [] });
+
+    await api(stand, 'PUT', '/api/tg/map/location', { lat: 55.76, lon: 37.62, precision: 'area', card: { ...card, nickname: 'Второй' } }, h2);
+    const sharing = await api<TgMapResponse>(stand, 'GET', bbox, undefined, h2);
+    expect(sharing.body.sharing).toBe(true);
+    expect(sharing.body.people.map((p) => p.nickname)).toEqual(['Карта']);
+    expect(sharing.body.people[0]!.lat).not.toBe(55.751244);
+
+    await api(stand, 'DELETE', '/api/tg/map/location', undefined, h1);
+    expect((await api<TgMapResponse>(stand, 'GET', bbox, undefined, h2)).body.people).toEqual([]);
+  });
+});
+
+describe('bot', () => {
+  it('webhook checks the secret and answers /start with a Mini App button', async () => {
+    const update = { message: { chat: { id: 555, type: 'private' }, from: { id: 555 }, text: '/start' } };
+    expect((await api(stand, 'POST', '/api/tg/webhook', update)).status).toBe(403);
+    const ok = await api(stand, 'POST', '/api/tg/webhook', update, { 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET });
+    expect(ok.status).toBe(200);
+    const msg = callsTo(555).at(-1)!;
+    expect(String(msg.body.text)).toContain('Рядом');
+    const markup = msg.body.reply_markup as { inline_keyboard: { web_app?: { url: string } }[][] };
+    expect(markup.inline_keyboard[0]![0]!.web_app?.url).toBe(stand.url);
+  });
+
+  it('/leave removes the check-in from the zone', async () => {
+    const ip = '203.0.113.60';
+    const a = await client('BotLeaver', { ip });
+    await a.hello(profile('Через бота'), 60);
+    const b = await client('BotWatcher', { ip });
+    await b.hello(profile('Наблюдаю'));
+    const gone = b.next('peer_left');
+    const left = a.next('left');
+    await api(stand, 'POST', '/api/tg/webhook', { message: { chat: { id: a.user.id, type: 'private' }, from: { id: a.user.id }, text: '/leave' } }, {
+      'x-telegram-bot-api-secret-token': WEBHOOK_SECRET,
+    });
+    await Promise.all([gone, left]);
+    expect(String(callsTo(a.user.id).at(-1)?.body.text)).toContain('Отметка снята');
+  });
+
+  it('setup registers webhook, commands and the menu button', async () => {
+    expect((await api(stand, 'GET', '/api/tg/setup?key=wrong')).status).toBe(403);
+    const before = stand.calls.length;
+    const r = await api<{ ok: boolean }>(stand, 'GET', `/api/tg/setup?key=${WEBHOOK_SECRET}`);
+    expect(r.body.ok).toBe(true);
+    const methods = stand.calls.slice(before).map((c) => c.method);
+    expect(methods).toEqual(['setWebhook', 'setMyCommands', 'setChatMenuButton']);
+    expect(stand.calls[before]!.body).toMatchObject({ url: `${stand.url}/api/tg/webhook`, secret_token: WEBHOOK_SECRET });
+  });
+});

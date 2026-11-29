@@ -6,6 +6,7 @@ import type { Coords } from './MapPicker';
 import { Networks } from './Networks';
 import { Events } from './Events';
 import { Stats } from './Stats';
+import { Qr } from './Qr';
 import { VENUE_TABS, hrefs, navigate, type VenueTab } from './routes';
 import { Banner, Field, Loading, focusFirstError } from './ui';
 
@@ -99,6 +100,7 @@ export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: Ven
       {tab === 'networks' && <Networks venueId={venue.id} />}
       {tab === 'events' && <Events venueId={venue.id} />}
       {tab === 'stats' && <Stats venueId={venue.id} />}
+      {tab === 'qr' && <Qr venueId={venue.id} venueName={venue.name} />}
     </>
   );
 }

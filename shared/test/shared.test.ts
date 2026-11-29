@@ -152,3 +152,30 @@ describe('schemas', () => {
     expect(clientMessageSchema.safeParse({ t: 'location', lat: 100, lon: 0 }).success).toBe(false);
   });
 });
+
+describe('telegram initData', () => {
+  const token = '123456:TEST-token';
+  const user = { id: 42, first_name: 'Аня', username: 'anya' };
+  it('accepts a correctly signed initData and rejects tampering', async () => {
+    const { signInitData, validateInitData } = await import('../src');
+    const data = await signInitData({ user, start_param: 'v_abcdefgh12' }, token);
+    const ok = await validateInitData(data, token, 3600);
+    expect(ok?.user.id).toBe(42);
+    expect(ok?.startParam).toBe('v_abcdefgh12');
+    expect(await validateInitData(data, 'other:token', 3600)).toBeNull();
+    const tampered = data.replace('%22id%22%3A42', '%22id%22%3A43');
+    expect(tampered).not.toBe(data);
+    expect(await validateInitData(tampered, token, 3600)).toBeNull();
+    const old = await signInitData({ user, auth_date: Math.floor(Date.now() / 1000) - 7200 }, token);
+    expect(await validateInitData(old, token, 3600)).toBeNull();
+  });
+  it('matches the reference algorithm from Telegram docs', async () => {
+    const { validateInitData } = await import('../src');
+    const { createHmac } = await import('node:crypto');
+    const params = new URLSearchParams({ auth_date: String(Math.floor(Date.now() / 1000)), query_id: 'AAE', user: JSON.stringify(user) });
+    const dcs = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n');
+    const secret = createHmac('sha256', 'WebAppData').update(token).digest();
+    params.set('hash', createHmac('sha256', secret).update(dcs).digest('hex'));
+    expect((await validateInitData(params.toString(), token, 3600))?.queryId).toBe('AAE');
+  });
+});

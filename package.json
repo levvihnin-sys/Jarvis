@@ -6,7 +6,9 @@
     "shared",
     "server",
     "venue-dashboard",
-    "mobile"
+    "mobile",
+    "telegram-worker",
+    "telegram-app"
   ],
   "scripts": {
     "dev:server": "npm run dev -w @ryadom/server",
@@ -14,8 +16,10 @@
     "dev:mobile": "npm run start -w @ryadom/mobile",
     "build": "npm run build -w @ryadom/venue-dashboard && npm run build -w @ryadom/server",
     "start": "npm run start -w @ryadom/server",
-    "test": "npm test -w @ryadom/shared && npm test -w @ryadom/server",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "test": "npm test -w @ryadom/shared && npm test -w @ryadom/server && npm test -w @ryadom/telegram-worker",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "dev:tg": "npm run dev -w @ryadom/telegram-worker",
+    "build:tg": "npm run build -w @ryadom/telegram-worker"
   },
   "engines": {
     "node": ">=22.13"

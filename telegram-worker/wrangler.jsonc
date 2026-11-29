@@ -1,0 +1,34 @@
+{
+  // Cloudflare Worker «Рядом» для Telegram: Mini App, кабинет заведения, бот и зоны присутствия.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ryadom-tg",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "assets": {
+    // собирается командой `npm run build` (Mini App в корне, кабинет в /cabinet/)
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ZONE", "class_name": "ZoneDO" },
+      { "name": "REGISTRY", "class_name": "RegistryDO" },
+      { "name": "MAP", "class_name": "MapDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ZoneDO", "RegistryDO", "MapDO"] }],
+  "vars": {
+    "BOT_USERNAME": "RyadomNow_bot",
+    "TELEGRAM_API": "https://api.telegram.org",
+    "MIN_GROUP": "3",
+    "REPORT_THRESHOLD": "3",
+    "BAN_HOURS": "24"
+  }
+  // Секреты (Cloudflare → Worker → Settings → Variables and Secrets, тип Secret):
+  //   TELEGRAM_BOT_TOKEN — токен от @BotFather
+  //   WEBHOOK_SECRET     — любая длинная случайная строка (проверка webhook и ключ /api/tg/setup)
+  //   ZONE_SECRET        — любая длинная случайная строка (псевдонимы людей и идентификаторы зон)
+}

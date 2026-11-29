@@ -6,3 +6,4 @@ export * from './interests';
 export * from './net';
 export * from './protocol';
 export * from './schemas';
+export * from './tg';
