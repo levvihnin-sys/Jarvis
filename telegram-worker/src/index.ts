@@ -69,6 +69,18 @@ async function route(req: Request, url: URL, env: Env, ctx: ExecutionContext): P
     return setupBot(env, origin);
   }
 
+  // Служебная диагностика (ключ — WEBHOOK_SECRET): зоны и число людей, IP замаскированы
+  if (path === '/api/tg/diag') {
+    if (!env.WEBHOOK_SECRET || url.searchParams.get('key') !== env.WEBHOOK_SECRET) throw new HttpError(403, 'forbidden', 'Неверный ключ');
+    const mask = (k: string) =>
+      k.startsWith('cell:') ? 'cell' : k.replace(/^(net:4l?:\d+\.\d+)\.[\d.]+(\/24)?$/, '$1.*.*').replace(/^(net:6:[0-9a-f]+:[0-9a-f]+):.*$/, '$1:…/64');
+    const zones = await registry(env).presenceZones();
+    const detailed = await Promise.all(
+      zones.map(async (z) => ({ zone: mask(z.zone), indexed: z.count, ...(await zoneStub(env, z.zone).diag()) })),
+    );
+    return json({ zones: detailed, you: describeNetworkKey(networkKeyFromIp(clientIp(env, req)) ?? '').replace(/\.\d+$/, '.*') });
+  }
+
   // ── Карта ──────────────────────────────────────────────────────────────
   if (path === '/api/tg/map' || path === '/api/tg/map/location') {
     const init = await verifyInitData(env, req.headers.get('x-init-data'));

@@ -309,6 +309,17 @@ export class ZoneDO extends DurableObject<Env> {
     return { online: present.length, interests };
   }
 
+  /** Служебная диагностика: отметки и соединения в зоне (без анкет и Telegram ID) */
+  async diag(): Promise<{ presences: { pid: string; live: boolean; until: number | null; via: TgVia }[]; sockets: number; joined: number }> {
+    const all = await this.allP();
+    const sockets = this.ctx.getWebSockets();
+    return {
+      presences: [...all.values()].map((p) => ({ pid: p.pid.slice(0, 4), live: this.liveSockets(p.pid).length > 0, until: p.until, via: p.via })),
+      sockets: sockets.length,
+      joined: sockets.filter((ws) => (ws.deserializeAttachment() as Attachment).joined).length,
+    };
+  }
+
   /** Заведение изменилось в кабинете — разослать новую шапку */
   async refreshVenue(): Promise<void> {
     const meta = await this.ctx.storage.get<Meta>('meta');

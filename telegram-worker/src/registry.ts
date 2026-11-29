@@ -592,6 +592,14 @@ export class RegistryDO extends DurableObject<Env> {
     return this.run('DELETE FROM bans WHERE tg_id = ?', tgId) > 0;
   }
 
+  /** Служебная сводка: сколько отмеченных в каждой зоне */
+  presenceZones(): { zone: string; count: number }[] {
+    return this.all('SELECT zone_key, COUNT(*) AS c FROM presence GROUP BY zone_key ORDER BY c DESC LIMIT 100').map((r) => ({
+      zone: r.zone_key as string,
+      count: r.c as number,
+    }));
+  }
+
   presenceZone(tgId: number): string | null {
     const r = this.first('SELECT zone_key FROM presence WHERE tg_id = ?', tgId);
     return r ? (r.zone_key as string) : null;
