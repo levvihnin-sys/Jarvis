@@ -1,5 +1,5 @@
 // HTTP API Worker'а: карта и заведения. В демо-режиме fetch подменяется (mock.ts).
-import type { BBox, PublicVenue, TgMapResponse, tgLocationSchema } from '@ryadom/shared';
+import type { BBox, PublicVenue, TgMapResponse, tgLocationSchema, venueReportSchema } from '@ryadom/shared';
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -55,6 +55,22 @@ export async function putLocation(loc: TgLocation): Promise<void> {
 
 export async function deleteLocation(): Promise<void> {
   await call('DELETE', '/api/tg/map/location');
+}
+
+export type VenueReportReason = ReturnType<typeof venueReportSchema.parse>['reason'];
+
+/**
+ * Жалоба гостя на заведение. false — заведение уже скрыто (404): жаловаться не на что.
+ * Остальные ошибки пробрасываются.
+ */
+export async function reportVenue(venueId: string, reason: VenueReportReason): Promise<boolean> {
+  try {
+    await call('POST', '/api/tg/venue-report', { venueId, reason });
+    return true;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return false;
+    throw e;
+  }
 }
 
 export async function getVenue(id: string): Promise<PublicVenue> {

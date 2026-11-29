@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { Account, AuthResponse } from '@ryadom/shared';
-import { api, getToken, onUnauthorized, setToken } from './api';
+import { api, getToken, onUnauthorized, setToken, type AuthMethods } from './api';
+import { AdminPage } from './Admin';
 import { Login } from './Login';
 import { VenueList } from './VenueList';
 import { VenueEditor } from './VenueEditor';
-import { Logo } from './ui';
+import { Loading, Logo } from './ui';
 import { hrefs, navigate, useRoute } from './routes';
 
 // ── Приложение ──────────────────────────────────────────────────────────────
@@ -13,7 +14,18 @@ export function App() {
   const [token, setTokenState] = useState<string | null>(getToken);
   const [account, setAccount] = useState<Account | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // какой бэкенд: Telegram-версия (модерация) или Node-сервер
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
   const route = useRoute();
+
+  useEffect(() => {
+    if (!token || methods) return;
+    let cancelled = false;
+    void api.authMethods().then((m) => !cancelled && setMethods(m));
+    return () => {
+      cancelled = true;
+    };
+  }, [token, methods]);
 
   useEffect(() => {
     onUnauthorized(() => {
@@ -66,6 +78,15 @@ export function App() {
             <span className="brand-sub">кабинет заведения</span>
           </a>
           <div className="topbar-right">
+            {account?.isAdmin && (
+              <a
+                href={hrefs.admin}
+                className={`btn btn-small ${route.page === 'admin' ? 'btn-secondary' : 'btn-ghost'} admin-link`}
+                aria-current={route.page === 'admin' ? 'page' : undefined}
+              >
+                <span aria-hidden="true">🛡️</span> Модерация
+              </a>
+            )}
             {account && (
               <span className="account" title={account.email}>
                 {account.email}
@@ -78,9 +99,18 @@ export function App() {
         </div>
       </header>
       <main className="container">
-        {route.page === 'list' && <VenueList />}
-        {route.page === 'new' && <VenueEditor key="new" venueId={null} tab="profile" />}
-        {route.page === 'venue' && <VenueEditor key={route.id} venueId={route.id} tab={route.tab} />}
+        {!methods ? (
+          <Loading />
+        ) : (
+          <>
+            {route.page === 'list' && <VenueList />}
+            {route.page === 'new' && <VenueEditor key="new" venueId={null} tab="profile" telegram={methods.telegram} />}
+            {route.page === 'venue' && (
+              <VenueEditor key={route.id} venueId={route.id} tab={route.tab} telegram={methods.telegram} />
+            )}
+            {route.page === 'admin' && <AdminPage />}
+          </>
+        )}
       </main>
     </div>
   );

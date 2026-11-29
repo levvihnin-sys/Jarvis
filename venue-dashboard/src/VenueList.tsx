@@ -3,7 +3,7 @@ import type { Venue } from '@ryadom/shared';
 import { api, errorMessage } from './api';
 import { categoryOf } from './format';
 import { hrefs } from './routes';
-import { Banner, Loading } from './ui';
+import { Banner, Loading, StatusPill } from './ui';
 
 export function VenueList() {
   const [venues, setVenues] = useState<Venue[] | null>(null);
@@ -80,9 +80,16 @@ export function VenueList() {
                       {v.address ? ` · ${v.address}` : ''}
                     </span>
                     <span className="venue-card-tags">
-                      <span className={`pill ${v.published ? 'pill-success' : 'pill-muted'}`}>
-                        {v.published ? 'Опубликовано' : 'Черновик'}
-                      </span>
+                      {v.moderation ? (
+                        <>
+                          <StatusPill status={v.moderation.status} />
+                          {!v.published && <span className="pill pill-muted">Черновик</span>}
+                        </>
+                      ) : (
+                        <span className={`pill ${v.published ? 'pill-success' : 'pill-muted'}`}>
+                          {v.published ? 'Опубликовано' : 'Черновик'}
+                        </span>
+                      )}
                       <span className="pill pill-muted">{v.lat !== null ? '📍 На карте' : 'Без координат'}</span>
                     </span>
                   </span>

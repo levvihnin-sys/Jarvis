@@ -1,19 +1,29 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { VENUE_CATEGORIES, venueInputSchema, type Venue, type VenueCategory, type VenueInput } from '@ryadom/shared';
+import {
+  VENUE_CATEGORIES,
+  innSchema,
+  isValidInn,
+  venueInputSchema,
+  type Venue,
+  type VenueCategory,
+  type VenueInput,
+  type VenueModeration,
+} from '@ryadom/shared';
 import { ApiRequestError, api, errorMessage, zodFieldErrors, type FieldErrors } from './api';
-import { categoryOf } from './format';
+import { categoryOf, formatDateTime } from './format';
 import type { Coords } from './MapPicker';
 import { Networks } from './Networks';
 import { Events } from './Events';
 import { Stats } from './Stats';
 import { Qr } from './Qr';
 import { VENUE_TABS, hrefs, navigate, type VenueTab } from './routes';
-import { Banner, Field, Loading, focusFirstError } from './ui';
+import { Banner, Field, Loading, StatusPill, focusFirstError, venueStatusInfo } from './ui';
 
 // Leaflet грузится отдельным чанком — экран входа и списки открываются быстрее.
 const MapPicker = lazy(() => import('./MapPicker').then((m) => ({ default: m.MapPicker })));
 
-export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: VenueTab }) {
+/** telegram — бэкенд Telegram-версии (модерация, обязательные ИНН и телефон, привязка только текущей сети) */
+export function VenueEditor({ venueId, tab, telegram }: { venueId: string | null; tab: VenueTab; telegram: boolean }) {
   const [venue, setVenue] = useState<Venue | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,10 +51,14 @@ export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: Ven
         <div className="page-head">
           <div>
             <h1>Новое заведение</h1>
-            <p className="muted">После сохранения привяжите Wi‑Fi сеть — так приложение гостей узнает заведение.</p>
+            <p className="muted">
+              {telegram
+                ? 'После сохранения заявка уйдёт модератору — обычно проверка занимает до суток. А пока привяжите Wi‑Fi сеть заведения.'
+                : 'После сохранения привяжите Wi‑Fi сеть — так приложение гостей узнает заведение.'}
+            </p>
           </div>
         </div>
-        <VenueForm initial={null} onSaved={(v) => navigate(hrefs.venue(v.id, 'networks'))} />
+        <VenueForm initial={null} telegram={telegram} onSaved={(v) => navigate(hrefs.venue(v.id, 'networks'))} />
       </>
     );
   }
@@ -76,8 +90,17 @@ export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: Ven
             {venue.address ? ` · ${venue.address}` : ''}
           </p>
         </div>
-        <span className={`pill venue-head-status ${venue.published ? 'pill-success' : 'pill-muted'}`}>
-          {venue.published ? 'Опубликовано' : 'Черновик'}
+        <span className="venue-head-status">
+          {venue.moderation ? (
+            <>
+              <StatusPill status={venue.moderation.status} />
+              {!venue.published && <span className="pill pill-muted">Черновик</span>}
+            </>
+          ) : (
+            <span className={`pill ${venue.published ? 'pill-success' : 'pill-muted'}`}>
+              {venue.published ? 'Опубликовано' : 'Черновик'}
+            </span>
+          )}
         </span>
       </div>
 
@@ -95,9 +118,15 @@ export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: Ven
       </nav>
 
       {tab === 'profile' && (
-        <VenueForm key={venue.id} initial={venue} onSaved={setVenue} onDeleted={() => navigate(hrefs.list)} />
+        <VenueForm
+          key={venue.id}
+          initial={venue}
+          telegram={telegram}
+          onSaved={setVenue}
+          onDeleted={() => navigate(hrefs.list)}
+        />
       )}
-      {tab === 'networks' && <Networks venueId={venue.id} />}
+      {tab === 'networks' && <Networks venueId={venue.id} telegram={telegram || !!venue.moderation} />}
       {tab === 'events' && <Events venueId={venue.id} />}
       {tab === 'stats' && <Stats venueId={venue.id} />}
       {tab === 'qr' && <Qr venueId={venue.id} venueName={venue.name} />}
@@ -105,12 +134,61 @@ export function VenueEditor({ venueId, tab }: { venueId: string | null; tab: Ven
   );
 }
 
+// ── Статус модерации ────────────────────────────────────────────────────────
+
+const STATUS_BANNER = {
+  pending: 'warn',
+  verified: 'success',
+  rejected: 'error',
+  suspended: 'error',
+} as const;
+
+function ModerationBanner({ moderation }: { moderation: VenueModeration }) {
+  const { status, note, submittedAt } = moderation;
+  const info = venueStatusInfo(status);
+  return (
+    <Banner kind={STATUS_BANNER[status]}>
+      <p>
+        <b>{info.label}.</b> {info.hint}
+      </p>
+      {note && status !== 'verified' && (
+        <p className="banner-note">
+          <b>Причина:</b> {note}
+        </p>
+      )}
+      {status === 'rejected' && (
+        <p className="banner-note">
+          Сохраните исправленную форму кнопкой «Сохранить и отправить на проверку» внизу — заявка снова уйдёт
+          модератору.
+        </p>
+      )}
+      {status === 'pending' && submittedAt && (
+        <p className="banner-note">Заявка отправлена {formatDateTime(submittedAt)}.</p>
+      )}
+    </Banner>
+  );
+}
+
 // ── Форма профиля заведения ─────────────────────────────────────────────────
 
 const MOVING_CATEGORIES: readonly string[] = ['train'];
 
-function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; onDeleted?: () => void }) {
+/** Изменение этих полей у подтверждённого заведения отправляет его на повторную проверку */
+const REVIEW_FIELDS = ['name', 'category', 'address', 'lat', 'lon', 'inn'] as const;
+
+const RESUBMIT_CONFIRM =
+  'Изменение названия, адреса или ИНН отправит заведение на повторную проверку — на это время гости его не увидят. Продолжить?';
+
+function VenueForm(props: {
+  initial: Venue | null;
+  telegram: boolean;
+  onSaved: (v: Venue) => void;
+  onDeleted?: () => void;
+}) {
   const init = props.initial;
+  const moderation = init?.moderation;
+  // Node-сервер реквизиты не проверяет — поля нужны только в Telegram-версии
+  const needRequisites = props.telegram || !!moderation;
   const [name, setName] = useState(init?.name ?? '');
   const [category, setCategory] = useState<VenueCategory>(init?.category ?? 'cafe');
   const [description, setDescription] = useState(init?.description ?? '');
@@ -120,10 +198,12 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
     init && init.lat !== null && init.lon !== null ? { lat: init.lat, lon: init.lon } : null,
   );
   const [noCoords, setNoCoords] = useState(init ? init.lat === null : false);
+  const [inn, setInn] = useState(init?.inn ?? '');
+  const [phone, setPhone] = useState(init?.phone ?? '');
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<'saved' | 'resubmitted' | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
   function changeCategory(c: VenueCategory) {
@@ -135,7 +215,7 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
-    setSaved(false);
+    setSaved(null);
     const input: VenueInput = {
       name: name.trim(),
       category,
@@ -145,9 +225,15 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
       lat: noCoords ? null : (coords?.lat ?? null),
       lon: noCoords ? null : (coords?.lon ?? null),
     };
+    if (needRequisites) {
+      input.inn = inn.trim() || null;
+      input.phone = phone.trim() || null;
+    }
     const parsed = venueInputSchema.safeParse(input);
     const errs: FieldErrors = parsed.success ? {} : zodFieldErrors(parsed.error.issues);
     if (!noCoords && !coords) errs.lat = 'Поставьте метку на карте или выберите «Без координат»';
+    if (needRequisites && !input.inn) errs.inn = 'Укажите ИНН — по нему модератор проверит заведение';
+    if (needRequisites && !input.phone) errs.phone = 'Укажите телефон заведения';
     if (Object.keys(errs).length) {
       setFields(errs);
       setFormError('Проверьте поля');
@@ -155,10 +241,15 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
       return;
     }
     setFields({});
+    if (init && moderation?.status === 'verified') {
+      const critical = REVIEW_FIELDS.some((f) => (init[f] ?? null) !== (input[f] ?? null));
+      if (critical && !window.confirm(RESUBMIT_CONFIRM)) return;
+    }
     setBusy(true);
     try {
       const v = init ? await api.updateVenue(init.id, input) : await api.createVenue(input);
-      setSaved(true);
+      const resubmitted = !!moderation && moderation.status !== 'pending' && v.moderation?.status === 'pending';
+      setSaved(resubmitted ? 'resubmitted' : 'saved');
       props.onSaved(v);
     } catch (err) {
       if (err instanceof ApiRequestError) setFields(err.fields);
@@ -186,9 +277,33 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
   }
 
   const coordError = fields.lat ?? fields.lon;
+  // контрольную сумму проверяем сразу, как только набраны все цифры
+  const innComplete = inn.length === 10 || inn.length === 12;
+  const innError = fields.inn ?? (innComplete ? innSchema.safeParse(inn).error?.issues[0]?.message : undefined);
+  const reviewed = !!moderation || (!init && needRequisites);
+  const visibleAfterReview = reviewed && moderation?.status !== 'verified';
+
+  const clearField = (key: string) =>
+    setFields((f) => {
+      if (!(key in f)) return f;
+      const { [key]: _drop, ...rest } = f;
+      return rest;
+    });
+
+  const submitLabel = busy
+    ? 'Сохраняем…'
+    : !init
+      ? needRequisites
+        ? 'Создать и отправить на проверку'
+        : 'Создать заведение'
+      : moderation?.status === 'rejected'
+        ? 'Сохранить и отправить на проверку'
+        : 'Сохранить изменения';
 
   return (
     <form ref={formRef} className="stack" onSubmit={submit} noValidate>
+      {moderation && <ModerationBanner moderation={moderation} />}
+
       <section className="card stack">
         <h2 className="card-title">Основное</h2>
         <div className="grid-2">
@@ -244,13 +359,68 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
           <span>
             <b>Опубликовано</b>
             <span className="switch-hint">
-              {published
-                ? 'Гости видят заведение в приложении и на карте.'
-                : 'Черновик: гости пока не видят заведение.'}
+              {!published
+                ? 'Черновик: гости пока не видят заведение.'
+                : visibleAfterReview
+                  ? 'Гости увидят заведение в приложении и на карте, когда модератор его подтвердит.'
+                  : 'Гости видят заведение в приложении и на карте.'}
             </span>
           </span>
         </label>
       </section>
+
+      {needRequisites && (
+        <section className="card stack">
+          <div>
+            <h2 className="card-title">Реквизиты для проверки</h2>
+            <p className="card-sub">Нужны модератору, чтобы проверить, что заведение настоящее. Гости их не видят.</p>
+          </div>
+          <div className="grid-2">
+            <Field
+              label="ИНН"
+              htmlFor="v-inn"
+              error={innError}
+              hint={isValidInn(inn) ? '✓ ИНН прошёл проверку' : '10 цифр у организации, 12 — у ИП'}
+            >
+              <input
+                id="v-inn"
+                className="mono"
+                value={inn}
+                onChange={(e) => {
+                  setInn(e.target.value.replace(/\D/g, '').slice(0, 12));
+                  clearField('inn');
+                }}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={12}
+                placeholder="10 или 12 цифр"
+                aria-invalid={!!innError}
+              />
+            </Field>
+            <Field
+              label="Телефон заведения"
+              htmlFor="v-phone"
+              error={fields.phone}
+              hint="Модератор может позвонить, чтобы убедиться, что заведение работает"
+            >
+              <input
+                id="v-phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  clearField('phone');
+                }}
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={21}
+                placeholder="+7 999 123-45-67"
+                aria-invalid={!!fields.phone}
+              />
+            </Field>
+          </div>
+        </section>
+      )}
 
       <section className={`card stack${coordError ? ' has-error' : ''}`}>
         <div className="card-title-row">
@@ -296,11 +466,17 @@ function VenueForm(props: { initial: Venue | null; onSaved: (v: Venue) => void; 
       </section>
 
       {formError && <Banner kind="error">{formError}</Banner>}
-      {saved && init && <Banner kind="success">Изменения сохранены</Banner>}
+      {saved && init && (
+        <Banner kind="success">
+          {saved === 'resubmitted'
+            ? 'Изменения сохранены, заведение отправлено на проверку. Обычно она занимает до суток.'
+            : 'Изменения сохранены'}
+        </Banner>
+      )}
 
       <div className="form-actions">
         <button type="submit" className="btn btn-primary" disabled={busy}>
-          {busy ? 'Сохраняем…' : init ? 'Сохранить изменения' : 'Создать заведение'}
+          {submitLabel}
         </button>
         {!init && (
           <a className="btn btn-ghost" href={hrefs.list}>

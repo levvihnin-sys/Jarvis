@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { ProfileForm } from './components/ProfileForm';
-import { PeerSheet, ReportSheet, VenueSheet, WifiQuestion } from './components/sheets';
+import { PeerSheet, ReportSheet, VenueReportSheet, VenueSheet, WifiQuestion } from './components/sheets';
 import { Page } from './components/ui';
 import { conn, onConnEvent } from './connection';
 import { waved } from './format';
@@ -68,6 +68,8 @@ function RouteView({ route }: { route: Route }) {
       return <ReportSheet id={route.id} nickname={route.nickname} />;
     case 'venue':
       return <VenueSheet venue={route.venue} />;
+    case 'venue-report':
+      return <VenueReportSheet venueId={route.venueId} name={route.name} />;
     case 'edit':
       return (
         <Page title="Анкета" onBack={pop}>

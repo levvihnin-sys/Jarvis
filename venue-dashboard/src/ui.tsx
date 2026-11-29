@@ -1,5 +1,19 @@
 // Мелкие общие элементы интерфейса.
 import type { ReactNode } from 'react';
+import { VENUE_STATUSES, type VenueStatus } from '@ryadom/shared';
+
+export function venueStatusInfo(status: VenueStatus): (typeof VENUE_STATUSES)[number] {
+  return VENUE_STATUSES.find((s) => s.id === status) ?? VENUE_STATUSES[0];
+}
+
+/** Статус модерации: На проверке / Подтверждено / Отклонено / Заблокировано */
+export function StatusPill({ status, className }: { status: VenueStatus; className?: string }) {
+  return (
+    <span className={`pill pill-status pill-status-${status}${className ? ` ${className}` : ''}`}>
+      {venueStatusInfo(status).label}
+    </span>
+  );
+}
 
 export function Field(props: {
   label: string;

@@ -143,6 +143,7 @@ export type Route =
   | { kind: 'peer'; id: string; snapshot: TgPeer }
   | { kind: 'venue'; venue: PublicVenue }
   | { kind: 'report'; id: string; nickname: string }
+  | { kind: 'venue-report'; venueId: string; name: string }
   | { kind: 'edit' };
 
 export interface Toast {

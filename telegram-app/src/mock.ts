@@ -15,6 +15,7 @@ import {
   coarsenLocation,
   tgClientMessageSchema,
   tgLocationSchema,
+  venueReportSchema,
   type PublicVenue,
   type TgClientMessage,
   type TgMapPerson,
@@ -420,6 +421,18 @@ async function fakeFetch(input: string, init?: RequestInit): Promise<Response> {
   if (venue && method === 'GET') {
     const v = [VENUE, ...OTHER_VENUES].find((x) => x.id === decodeURIComponent(venue[1]!));
     return v ? json(v) : json({ error: 'not_found', message: 'Заведение не найдено' }, 404);
+  }
+  if (u.pathname === '/api/tg/venue-report' && method === 'POST') {
+    const r = venueReportSchema.safeParse(JSON.parse(String(init?.body ?? 'null')));
+    if (!r.success) {
+      console.error('[mock] некорректная жалоба на заведение', r.error.issues);
+      return json({ error: 'validation', message: 'Некорректная жалоба' }, 400);
+    }
+    if (![VENUE, ...OTHER_VENUES].some((v) => v.id === r.data.venueId)) {
+      return json({ error: 'not_found', message: 'Заведение не найдено' }, 404);
+    }
+    console.info('[mock] POST venue-report', r.data);
+    return new Response(null, { status: 204 });
   }
   if (u.pathname === '/api/tg/config') return json({ botUsername: 'RyadomNow_bot' });
   return json({ error: 'not_found', message: 'Нет такого метода' }, 404);

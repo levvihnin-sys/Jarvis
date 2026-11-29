@@ -1,6 +1,7 @@
 // Типизированный клиент REST API кабинета (контракт — docs/API.md и shared/src/api.ts).
 import type {
   Account,
+  AdminVenue,
   ApiError,
   AuthResponse,
   Credentials,
@@ -11,6 +12,7 @@ import type {
   VenueInput,
   VenueNetwork,
   VenueStats,
+  VenueStatus,
   WhoAmIResponse,
 } from '@ryadom/shared';
 
@@ -158,17 +160,36 @@ async function request<T>(
 
 const enc = encodeURIComponent;
 const venuePath = (id: string) => `/api/cabinet/venues/${enc(id)}`;
+const adminPath = (id: string) => `/api/admin/venues/${enc(id)}`;
+
+// Способ входа не меняется за время работы кабинета — спрашиваем сервер один раз.
+let authMethodsCache: Promise<AuthMethods> | null = null;
+const NODE_METHODS: AuthMethods = { telegram: false, password: true };
+
+function loadAuthMethods(): Promise<AuthMethods> {
+  authMethodsCache ??= request<AuthMethods>('GET', '/api/auth/methods', undefined, false).catch((e: unknown) => {
+    // нет связи — не запоминаем ответ, спросим ещё раз при следующем вызове
+    if (e instanceof ApiRequestError && e.status === 0) authMethodsCache = null;
+    return NODE_METHODS;
+  });
+  return authMethodsCache;
+}
+
+export interface ModerationRequest {
+  status: VenueStatus;
+  note: string | null;
+}
 
 export const api = {
   register: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/register', c, false),
   login: (c: Credentials) => request<AuthResponse>('POST', '/api/auth/login', c, false),
   logout: (token: string) => request<void>('POST', '/api/auth/logout', undefined, token),
   telegramLogin: (initData: string) => request<AuthResponse>('POST', '/api/auth/telegram', { initData }, false),
-  /** Node-сервер такого маршрута не знает (404) — тогда вход по паролю */
-  authMethods: () =>
-    request<AuthMethods>('GET', '/api/auth/methods', undefined, false).catch(
-      (): AuthMethods => ({ telegram: false, password: true }),
-    ),
+  /**
+   * Node-сервер такого маршрута не знает (404) — тогда вход по паролю.
+   * telegram: true — бэкенд Telegram-версии: модерация, обязательные реквизиты, привязка только текущей сети.
+   */
+  authMethods: loadAuthMethods,
   me: () => request<{ account: Account }>('GET', '/api/auth/me').then((r) => r.account),
   whoami: () => request<WhoAmIResponse>('GET', '/api/whoami', undefined, false),
 
@@ -195,6 +216,15 @@ export const api = {
     request<void>('DELETE', `${venuePath(id)}/events/${enc(eventId)}`),
 
   stats: (id: string) => request<VenueStats>('GET', `${venuePath(id)}/stats`),
+
+  // Модерация (только Telegram-версия, только администраторы — иначе 403)
+  adminVenues: (status?: VenueStatus) =>
+    request<{ venues: AdminVenue[] }>('GET', `/api/admin/venues${status ? `?status=${enc(status)}` : ''}`).then(
+      (r) => r.venues,
+    ),
+  adminVenue: (id: string) => request<AdminVenue>('GET', adminPath(id)),
+  setVenueStatus: (id: string, input: ModerationRequest) =>
+    request<AdminVenue>('POST', `${adminPath(id)}/status`, input),
 };
 
 /** Текст ошибки для показа пользователю. */

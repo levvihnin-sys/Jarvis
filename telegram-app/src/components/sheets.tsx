@@ -1,6 +1,14 @@
-// Шторки: анкета человека, жалоба, заведение; вопрос про Wi‑Fi на iOS.
+// Шторки: анкета человека, жалоба, заведение и жалоба на него; вопрос про Wi‑Fi на iOS.
 import { useState } from 'react';
-import { GENDERS, REPORT_REASONS, venueCategoryLabel, type PublicVenue, type TgPeer } from '@ryadom/shared';
+import {
+  GENDERS,
+  REPORT_REASONS,
+  VENUE_REPORT_REASONS,
+  venueCategoryLabel,
+  type PublicVenue,
+  type TgPeer,
+} from '@ryadom/shared';
+import { reportVenue, type VenueReportReason } from '../api';
 import { answerWifi, conn, like, wave } from '../connection';
 import { clock, interestLabel } from '../format';
 import { blockPeer, pop, popTo, push, reportPeer, toast, type ReportReason } from '../state';
@@ -256,6 +264,67 @@ export function VenueSheet({ venue }: { venue: PublicVenue }) {
       ) : (
         <p className="text muted">Ближайших событий нет.</p>
       )}
+      <div className="venue-report-row">
+        <Button
+          kind="ghost"
+          size="small"
+          className="btn-quiet"
+          onClick={() => push({ kind: 'venue-report', venueId: venue.id, name: venue.name })}
+        >
+          ⚠️ Пожаловаться на заведение
+        </Button>
+      </div>
+    </Sheet>
+  );
+}
+
+export function VenueReportSheet({ venueId, name }: { venueId: string; name: string }) {
+  const [reason, setReason] = useState<VenueReportReason | null>(null);
+  const [sending, setSending] = useState(false);
+
+  const send = async () => {
+    if (!reason) return;
+    setSending(true);
+    try {
+      // 404 — заведение уже скрыто модератором: для гостя это тот же результат
+      await reportVenue(venueId, reason);
+      popTo('venue-report');
+      haptics.success();
+      toast('Спасибо, модератор проверит заведение', 'success');
+    } catch {
+      setSending(false);
+      haptics.error();
+      toast('Не удалось отправить жалобу — попробуйте ещё раз', 'warning');
+    }
+  };
+
+  return (
+    <Sheet onClose={pop} label="Жалоба на заведение" title="Жалоба на заведение">
+      <p className="text muted">
+        <b className="venue-report-name">{name}</b> — что не так? Модератор проверит заведение, а при нескольких
+        жалобах оно скроется до проверки.
+      </p>
+      <div className="radio-list" role="radiogroup" aria-label="Причина жалобы">
+        {VENUE_REPORT_REASONS.map((r) => (
+          <button
+            key={r.id}
+            type="button"
+            role="radio"
+            aria-checked={reason === r.id}
+            className={`radio${reason === r.id ? ' is-on' : ''}`}
+            onClick={() => {
+              haptics.select();
+              setReason(r.id);
+            }}
+          >
+            <span className="radio-dot" aria-hidden />
+            {r.label}
+          </button>
+        ))}
+      </div>
+      <Button kind="danger" block disabled={!reason || sending} onClick={() => void send()}>
+        {sending ? 'Отправляем…' : 'Отправить жалобу'}
+      </Button>
     </Sheet>
   );
 }

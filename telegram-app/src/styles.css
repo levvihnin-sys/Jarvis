@@ -1522,6 +1522,22 @@ button.chip:active {
   font-size: 14.5px;
 }
 
+/* жалоба на заведение — тихое второстепенное действие внизу шторки */
+.venue-report-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 6px;
+}
+
+.venue-report-name {
+  color: var(--text);
+}
+
+.btn-quiet {
+  color: var(--hint);
+  font-weight: 500;
+}
+
 /* ── Уведомления ────────────────────────────────────────────────────────── */
 
 .toasts {

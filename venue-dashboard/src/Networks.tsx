@@ -4,7 +4,11 @@ import { ApiRequestError, api, errorMessage, zodFieldErrors, type FieldErrors } 
 import { formatDate } from './format';
 import { Banner, Field, Loading } from './ui';
 
-export function Networks({ venueId }: { venueId: string }) {
+const CURRENT_NETWORK_ONLY =
+  'Привязать можно только Wi‑Fi, к которому вы подключены прямо сейчас. Приходите в заведение, подключитесь к его Wi‑Fi и откройте кабинет снова.';
+
+/** telegram — Telegram-версия: вручную адрес сети указать нельзя, только текущая сеть */
+export function Networks({ venueId, telegram }: { venueId: string; telegram: boolean }) {
   const [networks, setNetworks] = useState<VenueNetwork[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [whoami, setWhoami] = useState<WhoAmIResponse | null>(null);
@@ -14,7 +18,9 @@ export function Networks({ venueId }: { venueId: string }) {
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [fields, setFields] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState<{ message: string; conflict: boolean } | null>(null);
+  const [formError, setFormError] = useState<{ message: string; conflict: boolean; currentOnly: boolean } | null>(
+    null,
+  );
   const [added, setAdded] = useState<VenueNetwork | null>(null);
 
   const load = useCallback(() => {
@@ -43,7 +49,7 @@ export function Networks({ venueId }: { venueId: string }) {
     e.preventDefault();
     setFormError(null);
     setAdded(null);
-    const input: NetworkInput = { ssid: ssid.trim() || null, address: address.trim() || null };
+    const input: NetworkInput = { ssid: ssid.trim() || null, address: telegram ? null : address.trim() || null };
     const parsed = networkInputSchema.safeParse(input);
     if (!parsed.success) {
       setFields(zodFieldErrors(parsed.error.issues));
@@ -59,9 +65,11 @@ export function Networks({ venueId }: { venueId: string }) {
       setAddress('');
     } catch (err) {
       if (err instanceof ApiRequestError) setFields(err.fields);
+      const currentOnly = err instanceof ApiRequestError && err.body.error === 'current_network_only';
       setFormError({
-        message: errorMessage(err),
+        message: currentOnly ? CURRENT_NETWORK_ONLY : errorMessage(err),
         conflict: err instanceof ApiRequestError && err.status === 409,
+        currentOnly,
       });
     } finally {
       setBusy(false);
@@ -88,13 +96,29 @@ export function Networks({ venueId }: { venueId: string }) {
         </span>
         <div className="callout-body">
           <h2>Как привязать Wi‑Fi заведения</h2>
-          <p className="callout-main">
-            Откройте кабинет, находясь в Wi‑Fi заведения, и оставьте адрес пустым — сервер подставит его сам.
-          </p>
-          <p className="muted">
-            Телефоны гостей в этой сети выходят в интернет через тот же адрес, поэтому приложение «Рядом» поймёт, что
-            они у вас.
-          </p>
+          {telegram ? (
+            <>
+              <p className="callout-main">
+                Привязка работает, только пока вы подключены к Wi‑Fi заведения. Подключитесь к нему и нажмите «Привязать
+                текущую сеть».
+              </p>
+              <p className="muted">
+                Если сейчас у вас мобильный интернет или домашний Wi‑Fi — сначала приходите в заведение: иначе
+                привяжется не та сеть. Телефоны гостей в Wi‑Fi заведения выходят в интернет через тот же адрес, поэтому
+                приложение «Рядом» поймёт, что они у вас.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="callout-main">
+                Откройте кабинет, находясь в Wi‑Fi заведения, и оставьте адрес пустым — сервер подставит его сам.
+              </p>
+              <p className="muted">
+                Телефоны гостей в этой сети выходят в интернет через тот же адрес, поэтому приложение «Рядом» поймёт,
+                что они у вас.
+              </p>
+            </>
+          )}
           <div className="whoami">
             {whoami ? (
               <>
@@ -117,14 +141,18 @@ export function Networks({ venueId }: { venueId: string }) {
       </section>
 
       <form className="card stack" onSubmit={submit} noValidate>
-        <h2 className="card-title">Добавить сеть</h2>
-        <div className="grid-2">
+        <h2 className="card-title">{telegram ? 'Привязать текущую сеть' : 'Добавить сеть'}</h2>
+        <div className={telegram ? 'stack' : 'grid-2'}>
           <Field
             label="Название сети (SSID)"
             htmlFor="n-ssid"
             optional
             error={fields.ssid}
-            hint="Если указать, гости из другой сети за тем же адресом (например, «Staff») не будут считаться вашими гостями."
+            hint={
+              telegram
+                ? 'Название Wi‑Fi, к которому вы сейчас подключены. Если указать, гости из другой сети за тем же адресом (например, «Staff») не будут считаться вашими гостями.'
+                : 'Если указать, гости из другой сети за тем же адресом (например, «Staff») не будут считаться вашими гостями.'
+            }
           >
             <input
               id="n-ssid"
@@ -135,27 +163,31 @@ export function Networks({ venueId }: { venueId: string }) {
               autoComplete="off"
             />
           </Field>
-          <Field
-            label="Адрес сети"
-            htmlFor="n-address"
-            optional
-            error={fields.address}
-            hint="Оставьте пустым, если вы сейчас в Wi‑Fi заведения. Иначе — IP или префикс: 203.0.113.7, 2001:db8:1:2::/64"
-          >
-            <input
-              id="n-address"
-              className="mono"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              maxLength={64}
-              placeholder={whoami?.addressLabel ? `Пусто = ${whoami.addressLabel}` : 'Пусто = текущий адрес'}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
+          {telegram ? (
+            fields.address && <p className="field-error">{fields.address}</p>
+          ) : (
+            <Field
+              label="Адрес сети"
+              htmlFor="n-address"
+              optional
+              error={fields.address}
+              hint="Оставьте пустым, если вы сейчас в Wi‑Fi заведения. Иначе — IP или префикс: 203.0.113.7, 2001:db8:1:2::/64"
+            >
+              <input
+                id="n-address"
+                className="mono"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                maxLength={64}
+                placeholder={whoami?.addressLabel ? `Пусто = ${whoami.addressLabel}` : 'Пусто = текущий адрес'}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+          )}
         </div>
         {formError && (
-          <Banner kind="error">
+          <Banner kind={formError.currentOnly ? 'warn' : 'error'}>
             {formError.message}
             {formError.conflict && (
               <p className="banner-note">
@@ -172,10 +204,20 @@ export function Networks({ venueId }: { venueId: string }) {
           </Banner>
         )}
         <div className="form-actions">
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? 'Привязываем…' : address.trim() ? 'Привязать сеть' : 'Привязать текущую сеть'}
+          <button
+            type="submit"
+            className={`btn btn-primary${telegram ? ' btn-large' : ''}`}
+            disabled={busy}
+          >
+            {busy ? 'Привязываем…' : !telegram && address.trim() ? 'Привязать сеть' : '📶 Привязать текущую сеть'}
           </button>
         </div>
+        {telegram && whoami?.addressLabel && (
+          <p className="field-hint">
+            Будет привязан адрес <span className="mono">{whoami.addressLabel}</span>
+            {ssid.trim() ? ` с названием «${ssid.trim()}»` : ''}.
+          </p>
+        )}
       </form>
 
       <section className="card">
