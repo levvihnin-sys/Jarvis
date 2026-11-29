@@ -1,6 +1,7 @@
 import WebSocket from 'ws';
 import {
   generateIdentity,
+  hashAccessPoint,
   hashSsid,
   signChallenge,
   type Hello,
@@ -37,6 +38,8 @@ export const baseProfile = (nickname: string, extra: Partial<Profile> = {}): Pro
 export interface ClientOptions {
   ip: string;
   ssid?: string | null;
+  /** BSSID точки доступа (Android) */
+  bssid?: string;
   netType?: NetType;
   profile?: Profile;
   visibility?: Visibility;
@@ -90,7 +93,11 @@ export class TestClient {
       boxPk: this.identity.boxPk,
       keySig: this.identity.keySig,
       sig: this.opts.badSig ? signChallenge(this.identity, 'wrong') : signChallenge(this.identity, challenge.challenge),
-      net: { type: this.opts.netType ?? 'wifi', ssidHash: ssid ? hashSsid(ssid) : null },
+      net: {
+        type: this.opts.netType ?? 'wifi',
+        ssidHash: ssid ? hashSsid(ssid) : null,
+        apHash: this.opts.bssid ? hashAccessPoint(this.opts.bssid) : null,
+      },
       profile: this.opts.profile ?? baseProfile('user'),
       visibility: this.opts.visibility ?? { mode: 'zone', precision: 'area' },
       blocked: this.opts.blocked ?? [],

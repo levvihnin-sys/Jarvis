@@ -48,6 +48,22 @@ describe('zones', () => {
     expect((await left).id).toBe(boris.id);
   });
 
+  it('phones at the same access point see each other even with VPN (different IPs)', async () => {
+    const a = await client({ ip: '159.89.10.1', ssid: 'Cafe', bssid: 'aa:bb:cc:dd:ee:01' });
+    const b = await client({ ip: '185.12.20.2', ssid: 'Cafe', bssid: 'AA:BB:CC:DD:EE:05' }); // 5 ГГц того же роутера
+    const c = await client({ ip: '91.200.1.1', ssid: 'Cafe', bssid: '11:22:33:44:55:66' }); // другой роутер
+    await a.connect();
+    const seen = a.next('peer');
+    const wb = await b.connect();
+    expect(wb.peers.map((p) => p.id)).toEqual([a.id]);
+    expect(wb.peers[0]!.conf).toBe('wifi');
+    expect((await seen).peer.id).toBe(b.id);
+    expect((await c.connect()).peers).toEqual([]);
+    const left = a.next('peer_left');
+    b.close();
+    expect((await left).id).toBe(b.id);
+  });
+
   it('IPv6 devices in the same /64 share a zone', async () => {
     const a = await client({ ip: '2001:db8:aa:1::10' });
     const b = await client({ ip: '2001:db8:aa:1:ffff::20' });

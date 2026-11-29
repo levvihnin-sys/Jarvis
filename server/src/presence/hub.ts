@@ -36,6 +36,8 @@ export interface Client {
   conn: Conn;
   networkKey: string;
   ssidHash: string | null;
+  /** хэш точки доступа (BSSID без последнего байта): совпадает у телефонов у одного роутера даже с VPN */
+  apHash: string | null;
   netType: NetType;
   profile: Profile;
   visibility: Visibility;
@@ -66,6 +68,8 @@ const REPLY_LIMIT = 500;
 export class Hub {
   private clients = new Map<string, Client>();
   private groups = new Map<string, Set<Client>>();
+  /** вторая группировка — по точке доступа (Android присылает apHash) */
+  private apGroups = new Map<string, Set<Client>>();
   /** target → (reporter → время жалобы) */
   private reports = new Map<string, Map<string, number>>();
   private bans = new Map<string, number>();
@@ -108,6 +112,7 @@ export class Hub {
       conn,
       networkKey: effectiveKey,
       ssidHash: hello.net.type === 'cellular' ? null : hello.net.ssidHash,
+      apHash: hello.net.type === 'cellular' ? null : (hello.net.apHash ?? null),
       netType: hello.net.type,
       profile: hello.profile,
       visibility: hello.visibility,
@@ -128,6 +133,11 @@ export class Hub {
     let group = this.groups.get(effectiveKey);
     if (!group) this.groups.set(effectiveKey, (group = new Set()));
     group.add(client);
+    if (client.apHash) {
+      let ap = this.apGroups.get(client.apHash);
+      if (!ap) this.apGroups.set(client.apHash, (ap = new Set()));
+      ap.add(client);
+    }
 
     conn.send({
       t: 'welcome',
@@ -136,7 +146,7 @@ export class Hub {
       peers: this.visiblePeers(client),
       features: { mapReciprocal: this.opts.mapReciprocal, minGroup: this.opts.minGroup },
     });
-    for (const other of group) {
+    for (const other of this.candidates(client)) {
       if (this.canSeeInZone(other, client)) other.conn.send({ t: 'peer', peer: this.toPeer(client, other) });
     }
     return client;
@@ -149,6 +159,11 @@ export class Hub {
     const group = this.groups.get(client.networkKey);
     group?.delete(client);
     if (group && group.size === 0) this.groups.delete(client.networkKey);
+    if (client.apHash) {
+      const ap = this.apGroups.get(client.apHash);
+      ap?.delete(client);
+      if (ap && ap.size === 0) this.apGroups.delete(client.apHash);
+    }
     for (const w of watchers) w.conn.send({ t: 'peer_left', id: client.id });
   }
 
@@ -333,6 +348,7 @@ export class Hub {
     for (const c of this.clients.values()) c.conn.close(1001, 'server shutdown');
     this.clients.clear();
     this.groups.clear();
+    this.apGroups.clear();
   }
 
   // ── Правила видимости ────────────────────────────────────────────────────
@@ -343,14 +359,23 @@ export class Hub {
 
   /** a видит b в списке «здесь» (отношение симметрично) */
   canSeeInZone(a: Client, b: Client): boolean {
+    const sameNetwork =
+      a.networkKey === b.networkKey && (a.ssidHash === null || b.ssidHash === null || a.ssidHash === b.ssidHash);
+    const sameAccessPoint = a.apHash !== null && a.apHash === b.apHash;
     return (
       a !== b &&
-      a.networkKey === b.networkKey &&
-      (a.ssidHash === null || b.ssidHash === null || a.ssidHash === b.ssidHash) &&
+      (sameNetwork || sameAccessPoint) &&
       a.visibility.mode !== 'hidden' &&
       b.visibility.mode !== 'hidden' &&
       !this.blockedEither(a, b)
     );
+  }
+
+  /** Кого вообще проверять: та же сеть по адресу + та же точка доступа */
+  private candidates(c: Client): Set<Client> {
+    const out = new Set<Client>(this.groups.get(c.networkKey) ?? []);
+    if (c.apHash) for (const o of this.apGroups.get(c.apHash) ?? []) out.add(o);
+    return out;
   }
 
   /** viewer видит t на карте */
@@ -376,15 +401,11 @@ export class Hub {
   }
 
   private zoneWatchers(c: Client): Client[] {
-    const group = this.groups.get(c.networkKey);
-    if (!group) return [];
-    return [...group].filter((o) => this.canSeeInZone(o, c));
+    return [...this.candidates(c)].filter((o) => this.canSeeInZone(o, c));
   }
 
   private visiblePeers(c: Client): Peer[] {
-    const group = this.groups.get(c.networkKey);
-    if (!group) return [];
-    return [...group].filter((o) => this.canSeeInZone(c, o)).map((o) => this.toPeer(o, c));
+    return [...this.candidates(c)].filter((o) => this.canSeeInZone(c, o)).map((o) => this.toPeer(o, c));
   }
 
   private toPeer(c: Client, viewer: Client, withPhoto = false): Peer {
@@ -395,7 +416,10 @@ export class Hub {
       keySig: c.keySig,
       profile: withPhoto && photo ? { ...rest, photo } : rest,
       hasPhoto: Boolean(photo),
-      conf: c.ssidHash && viewer.ssidHash && c.ssidHash === viewer.ssidHash ? 'wifi' : 'network',
+      conf:
+        (c.ssidHash && viewer.ssidHash && c.ssidHash === viewer.ssidHash) || (c.apHash && c.apHash === viewer.apHash)
+          ? 'wifi'
+          : 'network',
       since: c.since,
     };
   }

@@ -145,7 +145,8 @@ export function normalizeBssid(raw: string | null | undefined): string | null {
  * только последним байтом. VPN на BSSID не влияет — так телефоны у одного роутера находят друг друга.
  */
 export function hashAccessPoint(bssid: string): string {
-  const prefix = bssid.split(':').slice(0, 5).join(':');
+  const normalized = normalizeBssid(bssid) ?? bssid.trim().toLowerCase();
+  const prefix = normalized.split(':').slice(0, 5).join(':');
   return toHex(nacl.hash(utf8Encode('ryadom/ap/v1|' + prefix)).subarray(0, 16));
 }
 

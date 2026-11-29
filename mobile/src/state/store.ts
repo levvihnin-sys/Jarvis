@@ -61,7 +61,7 @@ export interface AppState {
   chats: Record<string, ChatMeta>;
   messages: Record<string, ChatMessage[]>;
   conn: { status: ConnStatus; message?: string };
-  net: { type: NetType; ssid: string | null; connected: boolean };
+  net: { type: NetType; ssid: string | null; bssid: string | null; connected: boolean };
   zone: ZoneInfo | null;
   peers: Record<string, Peer>;
   /** полные профили (с фото), полученные по запросу — только в памяти */
@@ -84,7 +84,7 @@ export const initialState = (serverUrl: string): AppState => ({
   chats: {},
   messages: {},
   conn: { status: 'idle' },
-  net: { type: 'unknown', ssid: null, connected: true },
+  net: { type: 'unknown', ssid: null, bssid: null, connected: true },
   zone: null,
   peers: {},
   profiles: {},
