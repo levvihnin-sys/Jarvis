@@ -34,7 +34,7 @@ const VENUE_ID_RE = /^[A-Za-z0-9_-]{8,32}$/;
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS ? env.ASSETS.fetch(req) : new Response('Not found', { status: 404 });
     try {
       return await route(req, url, env, ctx);
     } catch (e) {

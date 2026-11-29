@@ -3,7 +3,8 @@ import type { RegistryDO } from './registry';
 import type { ZoneDO } from './zone';
 
 export interface Env {
-  ASSETS: Fetcher;
+  /** нет в варианте со встроенной статикой (wrangler.embedded.jsonc) */
+  ASSETS?: Fetcher;
   ZONE: DurableObjectNamespace<ZoneDO>;
   REGISTRY: DurableObjectNamespace<RegistryDO>;
   MAP: DurableObjectNamespace<MapDO>;

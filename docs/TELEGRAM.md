@@ -112,3 +112,19 @@ WEBHOOK_SECRET=dev-secret
 ZONE_SECRET=dev-zone-secret
 DEV_IP_HEADER=x-test-ip
 ```
+
+## Прямой деплой из командной строки
+
+Если Git-интеграция Cloudflare не нужна, можно задеплоить с машины разработчика:
+
+```bash
+export CLOUDFLARE_API_TOKEN=…          # токен с правами «Edit Cloudflare Workers»
+export CLOUDFLARE_ACCOUNT_ID=…
+npm run deploy -w @ryadom/telegram-worker          # обычный вариант: статика через Workers Static Assets
+npm run deploy:direct -w @ryadom/telegram-worker   # статика встроена в код Worker'а (wrangler.embedded.jsonc)
+```
+
+`deploy:direct` нужен там, где загрузка статики через API недоступна (например, за прокси, который
+подменяет заголовок `Authorization`). Встроенная статика (~1,3 МБ, ~0,5 МБ в gzip) обслуживается самим Worker'ом.
+
+Текущий стенд: **https://ryadom-tg.myplace.workers.dev**.
